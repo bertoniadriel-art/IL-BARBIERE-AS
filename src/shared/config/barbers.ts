@@ -6,6 +6,11 @@ import { isArgentineHoliday } from './holidays';
 
 export type { WeeklySchedule, DayWindow, VacationBlock } from '../types';
 
+// Diciembre 2026 (Adriel, 09/12): Fede cierra a las 19:30 de martes a viernes, solo
+// este mes. La regla semanal (19:00) no cambia. 24/12 y 31/12 quedan fuera a
+// propósito: esas fechas las maneja el equipo por su circuito interno.
+const FEDE_DEC_2026_WINDOW = { from: '09:00', to: '19:30' } as const;
+
 export const BARBERS_CONFIG: Record<string, Barber> = {
   'Santi Ducca': {
     id: 'barber-001',
@@ -25,8 +30,10 @@ export const BARBERS_CONFIG: Record<string, Barber> = {
     },
     // One-off date window: only Sat 2026-11-21 runs 10:00–15:30. The regular
     // Saturday window stays 10:00–14:00 and applies again from 2026-11-28.
+    // Mon 2026-12-21: Santi works that Monday with the Tue–Fri window.
     dateWindows: {
       '2026-11-21': { from: '10:00', to: '15:30' },
+      '2026-12-21': { from: '10:00', to: '19:00' },
     },
     vacations: [],
   },
@@ -46,6 +53,24 @@ export const BARBERS_CONFIG: Record<string, Barber> = {
       // 0 = Sun — omitted means off
       // 1 = Mon — omitted means off
     },
+    // December 2026 only: 19:30 close Tue–Fri, plus Mon 2026-12-28 open
+    // 09:00–19:30. Mon 2026-12-21 stays closed (no entry). 24/12 and 31/12 are
+    // intentionally absent.
+    dateWindows: {
+      '2026-12-10': FEDE_DEC_2026_WINDOW,
+      '2026-12-11': FEDE_DEC_2026_WINDOW,
+      '2026-12-15': FEDE_DEC_2026_WINDOW,
+      '2026-12-16': FEDE_DEC_2026_WINDOW,
+      '2026-12-17': FEDE_DEC_2026_WINDOW,
+      '2026-12-18': FEDE_DEC_2026_WINDOW,
+      '2026-12-22': FEDE_DEC_2026_WINDOW,
+      '2026-12-23': FEDE_DEC_2026_WINDOW,
+      '2026-12-28': FEDE_DEC_2026_WINDOW,
+      '2026-12-29': FEDE_DEC_2026_WINDOW,
+      '2026-12-30': FEDE_DEC_2026_WINDOW,
+    },
+    // Sat 2027-01-02: closed for Fede (that date only).
+    closedDates: ['2027-01-02'],
     vacations: [],
   },
 };
@@ -95,6 +120,9 @@ export function getAvailableTimesForBarber(
       date.getDate() <= v.dayTo
   );
   if (onVacation) return [];
+
+  // One-off full-day closure (year included, never repeats).
+  if (cfg.closedDates?.includes(toDateKey(date))) return [];
 
   const dayKey = date.getDay() as 0 | 1 | 2 | 3 | 4 | 5 | 6;
   // A one-off date window wins over the weekly schedule for that exact date.

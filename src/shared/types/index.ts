@@ -29,6 +29,11 @@ export interface Barber {
    * `to` is the closing time, so a service must FINISH by then.
    */
   dateWindows?: Record<string, DayWindow>;
+  /**
+   * One-off full-day closures as "YYYY-MM-DD" (year included, so a closure
+   * never repeats the following year, unlike `vacations`).
+   */
+  closedDates?: string[];
 }
 
 export interface Service {
