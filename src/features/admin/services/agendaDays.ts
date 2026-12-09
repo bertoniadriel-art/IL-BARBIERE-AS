@@ -11,7 +11,7 @@ export const BASE_TIMES = Array.from({ length: 25 }, (_, i) => {
 export const AGENDA_DAYS_AHEAD = 14;
 
 /** Availability-panel views: rolling 14-day window or December 2026 in full. */
-export type AgendaView = 'next14' | 'december';
+export type AvailabilityView = 'next14' | 'december';
 
 /** December 2026 full-month view: Dec 1 through Dec 31, inclusive. */
 const DECEMBER_2026_START = new Date(2026, 11, 1);
@@ -25,7 +25,7 @@ const DECEMBER_2026_DAYS = 31;
  *   the owner asked for the whole month, past days included.
  */
 export function viewWindow(
-  view: AgendaView,
+  view: AvailabilityView,
   from: Date = new Date()
 ): {
   start: Date;

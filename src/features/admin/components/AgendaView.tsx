@@ -2,7 +2,7 @@
 
 import {
   AGENDA_DAYS_AHEAD,
-  type AgendaView,
+  type AvailabilityView,
   BASE_TIMES,
   buildAgendaDates,
   viewWindow,
@@ -104,7 +104,7 @@ function AvailabilityBar({
   onDayClick: (dateStr: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<AgendaView>('next14');
+  const [view, setView] = useState<AvailabilityView>('next14');
 
   const days = useMemo(() => {
     const { start, days: len } = viewWindow(view);
