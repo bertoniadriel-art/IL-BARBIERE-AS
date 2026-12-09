@@ -13,15 +13,15 @@ export const AGENDA_DAYS_AHEAD = 14;
 /** Availability-panel views: rolling 14-day window or December 2026 in full. */
 export type AvailabilityView = 'next14' | 'december';
 
-/** December 2026 full-month view: Dec 1 through Dec 31, inclusive. */
-const DECEMBER_2026_START = new Date(2026, 11, 1);
-const DECEMBER_2026_DAYS = 31;
+/** December 2026 view: Dec 9 through Dec 31, inclusive. */
+const DECEMBER_2026_START = new Date(2026, 11, 9);
+const DECEMBER_2026_DAYS = 23;
 
 /**
  * First day and length of the availability panel window.
  *
  * - 'next14': today through +13 days (unchanged behavior).
- * - 'december': 2026-12-01 through 2026-12-31, regardless of `from` —
+ * - 'december': 2026-12-09 through 2026-12-31, regardless of `from` —
  *   the owner asked for the whole month, past days included.
  */
 export function viewWindow(
@@ -67,4 +67,15 @@ export function buildAgendaDates(
   }
 
   return [...dates].sort();
+}
+
+/**
+ * Dates the availability panel renders for a view. The December view leaves
+ * Sundays out (the shop never opens on Sunday); other closed days still render
+ * so the panel can label them as closed. The 14-day view keeps every day.
+ */
+export function viewDates(view: AvailabilityView, from: Date = new Date()): Date[] {
+  const { start, days } = viewWindow(view, from);
+  const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
+  return view === 'december' ? dates.filter((d) => d.getDay() !== 0) : dates;
 }

@@ -5,7 +5,7 @@ import {
   type AvailabilityView,
   BASE_TIMES,
   buildAgendaDates,
-  viewWindow,
+  viewDates,
 } from '@/features/admin/services/agendaDays';
 import {
   confirmAppointment,
@@ -107,9 +107,7 @@ function AvailabilityBar({
   const [view, setView] = useState<AvailabilityView>('next14');
 
   const days = useMemo(() => {
-    const { start, days: len } = viewWindow(view);
-    return Array.from({ length: len }, (_, i) => {
-      const date = addDays(start, i);
+    return viewDates(view).map((date) => {
       const dateStr = format(date, 'yyyy-MM-dd');
       const total = getAvailableTimesForBarber(barberName, date, BASE_TIMES).length;
       const booked = rows.filter((r) => r.appointment_date === dateStr).length;
