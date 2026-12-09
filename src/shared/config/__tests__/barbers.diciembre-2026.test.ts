@@ -23,14 +23,22 @@ afterEach(() => {
 });
 
 describe('Fede Diaz — cierre 19:30 de martes a viernes en diciembre 2026', () => {
-  it.each(['2026-12-10', '2026-12-11', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-22', '2026-12-23', '2026-12-29', '2026-12-30'])(
-    '%s: abre 09:00 y el último turno de 30 min es 19:00',
-    (iso) => {
-      const r = slots('Fede Diaz', iso);
-      expect(r[0]).toBe('09:00');
-      expect(last(r)).toBe('19:00');
-    }
-  );
+  it.each([
+    '2026-12-10',
+    '2026-12-11',
+    '2026-12-15',
+    '2026-12-16',
+    '2026-12-17',
+    '2026-12-18',
+    '2026-12-22',
+    '2026-12-23',
+    '2026-12-29',
+    '2026-12-30',
+  ])('%s: abre 09:00 y el último turno de 30 min es 19:00', (iso) => {
+    const r = slots('Fede Diaz', iso);
+    expect(r[0]).toBe('09:00');
+    expect(last(r)).toBe('19:00');
+  });
 
   it.each(['2026-12-10', '2026-12-22', '2026-12-30'])(
     '%s: Corte + Barba (60 min) tiene como último inicio 18:30 (termina 19:30)',
