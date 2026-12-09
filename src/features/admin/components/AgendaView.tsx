@@ -142,7 +142,7 @@ function AvailabilityBar({
         <div className='flex items-center gap-2'>
           <CalendarDays className='w-4 h-4 text-white/40' />
           <span className='text-xs font-bold text-white/50 uppercase tracking-widest'>
-            Disponibilidad {view === 'next14' ? 'próximos 14 días' : 'diciembre completo'}
+            Disponibilidad {view === 'next14' ? 'próximos 14 días' : 'diciembre'}
           </span>
         </div>
         {open ? (
@@ -158,7 +158,7 @@ function AvailabilityBar({
             {(
               [
                 ['next14', 'Próximos 14 días'],
-                ['december', 'Diciembre completo'],
+                ['december', 'Diciembre'],
               ] as const
             ).map(([value, label]) => (
               <button
