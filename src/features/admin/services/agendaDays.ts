@@ -10,6 +10,33 @@ export const BASE_TIMES = Array.from({ length: 25 }, (_, i) => {
 
 export const AGENDA_DAYS_AHEAD = 14;
 
+/** Availability-panel views: rolling 14-day window or December 2026 in full. */
+export type AgendaView = 'next14' | 'december';
+
+/** December 2026 full-month view: Dec 1 through Dec 31, inclusive. */
+const DECEMBER_2026_START = new Date(2026, 11, 1);
+const DECEMBER_2026_DAYS = 31;
+
+/**
+ * First day and length of the availability panel window.
+ *
+ * - 'next14': today through +13 days (unchanged behavior).
+ * - 'december': 2026-12-01 through 2026-12-31, regardless of `from` —
+ *   the owner asked for the whole month, past days included.
+ */
+export function viewWindow(
+  view: AgendaView,
+  from: Date = new Date()
+): {
+  start: Date;
+  days: number;
+} {
+  if (view === 'december') {
+    return { start: DECEMBER_2026_START, days: DECEMBER_2026_DAYS };
+  }
+  return { start: from, days: AGENDA_DAYS_AHEAD };
+}
+
 /**
  * Returns the dates the agenda must render: every day the barber works within
  * the window, plus every date that already holds an appointment.

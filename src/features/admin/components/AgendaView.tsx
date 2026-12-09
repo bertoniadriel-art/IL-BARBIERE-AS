@@ -2,8 +2,10 @@
 
 import {
   AGENDA_DAYS_AHEAD,
+  type AgendaView,
   BASE_TIMES,
   buildAgendaDates,
+  viewWindow,
 } from '@/features/admin/services/agendaDays';
 import {
   confirmAppointment,
@@ -102,17 +104,19 @@ function AvailabilityBar({
   onDayClick: (dateStr: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<AgendaView>('next14');
 
   const days = useMemo(() => {
-    return Array.from({ length: AGENDA_DAYS_AHEAD }, (_, i) => {
-      const date = addDays(new Date(), i);
+    const { start, days: len } = viewWindow(view);
+    return Array.from({ length: len }, (_, i) => {
+      const date = addDays(start, i);
       const dateStr = format(date, 'yyyy-MM-dd');
       const total = getAvailableTimesForBarber(barberName, date, BASE_TIMES).length;
       const booked = rows.filter((r) => r.appointment_date === dateStr).length;
       const pct = total > 0 ? booked / total : 0;
       return { date, dateStr, total, booked, pct };
     });
-  }, [barberName, rows]);
+  }, [barberName, rows, view]);
 
   function barColor(pct: number) {
     if (pct === 0) return 'bg-white/10';
@@ -122,7 +126,7 @@ function AvailabilityBar({
   }
 
   function statusText(pct: number, total: number) {
-    if (total === 0) return { text: 'Libre', cls: 'text-white/20' };
+    if (total === 0) return { text: 'Cerrado', cls: 'text-white/25' };
     if (pct === 0) return { text: 'Vacío', cls: 'text-white/30' };
     if (pct < 0.5) return { text: 'Disponible', cls: 'text-emerald-400' };
     if (pct < 0.8) return { text: 'Llenándose', cls: 'text-yellow-400' };
@@ -140,7 +144,7 @@ function AvailabilityBar({
         <div className='flex items-center gap-2'>
           <CalendarDays className='w-4 h-4 text-white/40' />
           <span className='text-xs font-bold text-white/50 uppercase tracking-widest'>
-            Disponibilidad próximos 14 días
+            Disponibilidad {view === 'next14' ? 'próximos 14 días' : 'diciembre completo'}
           </span>
         </div>
         {open ? (
@@ -151,42 +155,77 @@ function AvailabilityBar({
       </button>
 
       {open && (
-        <div className='mt-2 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300'>
-          {days.map(({ date, dateStr, total, booked, pct }) => {
-            if (total === 0) return null;
-            const { text, cls } = statusText(pct, total);
-            return (
+        <>
+          <div className='mt-2 flex gap-1.5 p-1 rounded-2xl bg-white/[0.03] border border-white/5 w-fit'>
+            {(
+              [
+                ['next14', 'Próximos 14 días'],
+                ['december', 'Diciembre completo'],
+              ] as const
+            ).map(([value, label]) => (
               <button
-                key={dateStr}
+                key={value}
                 type='button'
-                onClick={() => onDayClick(dateStr)}
-                className={`p-2.5 rounded-xl bg-white/[0.03] border text-left w-full transition-colors hover:border-white/20 active:scale-95 ${pct >= 0.8 ? 'border-red-500/20' : pct >= 0.5 ? 'border-yellow-400/15' : 'border-white/5'}`}
+                onClick={() => setView(value)}
+                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wide transition-colors ${
+                  view === value ? 'bg-neon-cyan text-black' : 'text-white/50 hover:text-white'
+                }`}
               >
-                <div className='flex justify-between items-center mb-1.5'>
-                  <div>
-                    <p className='text-[9px] font-black uppercase tracking-wide text-white/40 leading-none'>
-                      {format(date, 'EEE', { locale: es })}
-                    </p>
-                    <p className='text-sm font-black text-white leading-tight'>
-                      {format(date, 'd MMM', { locale: es })}
-                    </p>
-                  </div>
-                  <span className='text-[9px] font-bold text-white/40 tabular-nums'>
-                    {booked}
-                    <span className='text-white/20'>/{total}</span>
-                  </span>
-                </div>
-                <div className='h-1 rounded-full bg-white/10 overflow-hidden mb-1'>
-                  <div
-                    className={`h-full rounded-full ${barColor(pct)}`}
-                    style={{ width: `${Math.min(pct * 100, 100)}%` }}
-                  />
-                </div>
-                <p className={`text-[9px] font-bold leading-none ${cls}`}>{text}</p>
+                {label}
               </button>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+          <div className='mt-2 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300'>
+            {days.map(({ date, dateStr, total, booked, pct }) => {
+              const closed = total === 0;
+              // The 14-day view keeps its skip behavior for closed days;
+              // December shows them as «Cerrado».
+              if (closed && view === 'next14') return null;
+              const { text, cls } = statusText(pct, total);
+              return (
+                <button
+                  key={dateStr}
+                  type='button'
+                  disabled={closed}
+                  onClick={() => !closed && onDayClick(dateStr)}
+                  className={`p-2.5 rounded-xl bg-white/[0.03] border text-left w-full transition-colors ${
+                    closed
+                      ? 'border-white/5 cursor-not-allowed'
+                      : `hover:border-white/20 active:scale-95 ${
+                          pct >= 0.8
+                            ? 'border-red-500/20'
+                            : pct >= 0.5
+                              ? 'border-yellow-400/15'
+                              : 'border-white/5'
+                        }`
+                  }`}
+                >
+                  <div className='flex justify-between items-center mb-1.5'>
+                    <div>
+                      <p className='text-[9px] font-black uppercase tracking-wide text-white/40 leading-none'>
+                        {format(date, 'EEE', { locale: es })}
+                      </p>
+                      <p className='text-sm font-black text-white leading-tight'>
+                        {format(date, 'd MMM', { locale: es })}
+                      </p>
+                    </div>
+                    <span className='text-[9px] font-bold text-white/40 tabular-nums'>
+                      {booked}
+                      <span className='text-white/20'>/{total}</span>
+                    </span>
+                  </div>
+                  <div className='h-1 rounded-full bg-white/10 overflow-hidden mb-1'>
+                    <div
+                      className={`h-full rounded-full ${barColor(pct)}`}
+                      style={{ width: `${Math.min(pct * 100, 100)}%` }}
+                    />
+                  </div>
+                  <p className={`text-[9px] font-bold leading-none ${cls}`}>{text}</p>
+                </button>
+              );
+            })}
+          </div>
+        </>
       )}
     </div>
   );
