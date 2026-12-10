@@ -98,13 +98,18 @@ function AvailabilityBar({
   barberName,
   rows,
   onDayClick,
+  view,
+  setView,
+  unavailable,
 }: {
   barberName: string;
   rows: AppointmentRow[];
   onDayClick: (dateStr: string) => void;
+  view: AvailabilityView;
+  setView: (view: AvailabilityView) => void;
+  unavailable: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<AvailabilityView>('next14');
 
   const days = useMemo(() => {
     return viewDates(view).map((date) => {
@@ -174,54 +179,55 @@ function AvailabilityBar({
             ))}
           </div>
           <div className='mt-2 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300'>
-            {days.map(({ date, dateStr, total, booked, pct }) => {
-              const closed = total === 0;
-              // The 14-day view keeps its skip behavior for closed days;
-              // December shows them as «Cerrado».
-              if (closed && view === 'next14') return null;
-              const { text, cls } = statusText(pct, total);
-              return (
-                <button
-                  key={dateStr}
-                  type='button'
-                  disabled={closed}
-                  onClick={() => !closed && onDayClick(dateStr)}
-                  className={`p-2.5 rounded-xl bg-white/[0.03] border text-left w-full transition-colors ${
-                    closed
-                      ? 'border-white/5 cursor-not-allowed'
-                      : `hover:border-white/20 active:scale-95 ${
-                          pct >= 0.8
-                            ? 'border-red-500/20'
-                            : pct >= 0.5
-                              ? 'border-yellow-400/15'
-                              : 'border-white/5'
-                        }`
-                  }`}
-                >
-                  <div className='flex justify-between items-center mb-1.5'>
-                    <div>
-                      <p className='text-[9px] font-black uppercase tracking-wide text-white/40 leading-none'>
-                        {format(date, 'EEE', { locale: es })}
-                      </p>
-                      <p className='text-sm font-black text-white leading-tight'>
-                        {format(date, 'd MMM', { locale: es })}
-                      </p>
+            {!unavailable &&
+              days.map(({ date, dateStr, total, booked, pct }) => {
+                const closed = total === 0;
+                // The 14-day view keeps its skip behavior for closed days;
+                // December shows them as «Cerrado».
+                if (closed && view === 'next14') return null;
+                const { text, cls } = statusText(pct, total);
+                return (
+                  <button
+                    key={dateStr}
+                    type='button'
+                    disabled={closed && booked === 0}
+                    onClick={() => onDayClick(dateStr)}
+                    className={`p-2.5 rounded-xl bg-white/[0.03] border text-left w-full transition-colors ${
+                      closed
+                        ? 'border-white/5 cursor-not-allowed'
+                        : `hover:border-white/20 active:scale-95 ${
+                            pct >= 0.8
+                              ? 'border-red-500/20'
+                              : pct >= 0.5
+                                ? 'border-yellow-400/15'
+                                : 'border-white/5'
+                          }`
+                    }`}
+                  >
+                    <div className='flex justify-between items-center mb-1.5'>
+                      <div>
+                        <p className='text-[9px] font-black uppercase tracking-wide text-white/40 leading-none'>
+                          {format(date, 'EEE', { locale: es })}
+                        </p>
+                        <p className='text-sm font-black text-white leading-tight'>
+                          {format(date, 'd MMM', { locale: es })}
+                        </p>
+                      </div>
+                      <span className='text-[9px] font-bold text-white/40 tabular-nums'>
+                        {booked}
+                        <span className='text-white/20'>/{total}</span>
+                      </span>
                     </div>
-                    <span className='text-[9px] font-bold text-white/40 tabular-nums'>
-                      {booked}
-                      <span className='text-white/20'>/{total}</span>
-                    </span>
-                  </div>
-                  <div className='h-1 rounded-full bg-white/10 overflow-hidden mb-1'>
-                    <div
-                      className={`h-full rounded-full ${barColor(pct)}`}
-                      style={{ width: `${Math.min(pct * 100, 100)}%` }}
-                    />
-                  </div>
-                  <p className={`text-[9px] font-bold leading-none ${cls}`}>{text}</p>
-                </button>
-              );
-            })}
+                    <div className='h-1 rounded-full bg-white/10 overflow-hidden mb-1'>
+                      <div
+                        className={`h-full rounded-full ${barColor(pct)}`}
+                        style={{ width: `${Math.min(pct * 100, 100)}%` }}
+                      />
+                    </div>
+                    <p className={`text-[9px] font-bold leading-none ${cls}`}>{text}</p>
+                  </button>
+                );
+              })}
           </div>
         </>
       )}
@@ -728,6 +734,9 @@ function DaySection({
 // ── AgendaView ────────────────────────────────────────────────────────────────
 export function AgendaView({ barber, refetchKey, recentNotifications = [] }: AgendaViewProps) {
   const [loading, setLoading] = useState(true);
+  const [agendaError, setAgendaError] = useState(false);
+  const [view, setView] = useState<AvailabilityView>('next14');
+  const requestId = useRef(0);
   const [rows, setRows] = useState<AppointmentRow[]>([]);
   const [vipNames, setVipNames] = useState<Set<string>>(new Set());
   const dayRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -750,31 +759,46 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
   }, [barber.id]);
 
   const fetchAgenda = useCallback(async () => {
+    const id = ++requestId.current;
     try {
       setLoading(true);
-      const today = format(new Date(), 'yyyy-MM-dd');
-      const limit = format(addDays(new Date(), AGENDA_DAYS_AHEAD), 'yyyy-MM-dd');
-      const { data } = await supabase
+      setAgendaError(false);
+      const now = new Date();
+      const today = format(now, 'yyyy-MM-dd');
+      const limit = format(addDays(now, AGENDA_DAYS_AHEAD), 'yyyy-MM-dd');
+      const from = view === 'december' && '2026-12-09' < today ? '2026-12-09' : today;
+      const through = view === 'december' && '2026-12-31' > limit ? '2026-12-31' : limit;
+      const { data, error } = await supabase
         .from('appointments')
         .select(
           'id, status, deposit_paid, final_price, client_name, client_phone, appointment_date, appointment_time, qr_hash, barber_id, is_fixed_weekly, services(name, duration_min)'
         )
         .eq('barber_id', barber.id)
-        .gte('appointment_date', today)
-        .lte('appointment_date', limit)
+        .gte('appointment_date', from)
+        .lte('appointment_date', through)
         .not('status', 'eq', 'cancelled')
         .order('appointment_date', { ascending: true })
         .order('appointment_time', { ascending: true });
 
+      if (id !== requestId.current) return;
+      if (error) {
+        setAgendaError(true);
+        return;
+      }
       setRows((data as AppointmentRow[]) ?? []);
+    } catch {
+      if (id === requestId.current) setAgendaError(true);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [barber.id]);
+  }, [barber.id, view]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refetchKey is a prop used intentionally to force re-fetch
   useEffect(() => {
     fetchAgenda();
+    return () => {
+      requestId.current += 1;
+    };
   }, [barber.id, refetchKey, fetchAgenda]);
 
   async function handleStatusChange(id: string, next: AppointmentStatus) {
@@ -812,10 +836,11 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
   // Derived from the barber's schedule, not just from the fetched turnos: a
   // working day with zero appointments must still render, otherwise its
   // free-slot chips never appear and it can never receive its first booking.
-  const sortedDates = useMemo(
-    () => buildAgendaDates(barber.name, Object.keys(byDate)),
-    [barber.name, byDate]
-  );
+  const sortedDates = useMemo(() => {
+    if (view === 'next14') return buildAgendaDates(barber.name, Object.keys(byDate));
+    const month = viewDates(view).map((date) => format(date, 'yyyy-MM-dd'));
+    return [...new Set([...month, ...Object.keys(byDate)])].sort();
+  }, [barber.name, byDate, view]);
   const todayRows = byDate[format(new Date(), 'yyyy-MM-dd')] ?? [];
 
   // Every unconfirmed turno in the window, pinned at the top so the barber sees
@@ -899,12 +924,28 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
       )}
 
       {/* Availability bar */}
-      <AvailabilityBar barberName={barber.name} rows={rows} onDayClick={scrollToDay} />
+      <AvailabilityBar
+        barberName={barber.name}
+        rows={rows}
+        onDayClick={scrollToDay}
+        view={view}
+        setView={(next) => {
+          if (next !== view) {
+            setLoading(true);
+            setView(next);
+          }
+        }}
+        unavailable={loading || agendaError}
+      />
 
       {/* Appointment list grouped by day */}
       {loading ? (
         <div className='py-16 text-center text-white/30 text-xs uppercase tracking-[0.3em]'>
           Cargando...
+        </div>
+      ) : agendaError ? (
+        <div className='py-16 text-center text-white/50 text-sm'>
+          No se pudo verificar la agenda. Volvé a intentar.
         </div>
       ) : sortedDates.length === 0 ? (
         <div className='py-16 text-center text-white/20 text-sm'>Sin turnos próximos</div>

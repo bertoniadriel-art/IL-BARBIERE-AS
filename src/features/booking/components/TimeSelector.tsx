@@ -1,10 +1,11 @@
 'use client';
 
-import { addDays, format, startOfToday } from 'date-fns';
+import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { useEffect, useState } from 'react';
 import { useBookingStore } from '../bookingStore';
 import { getBlockedSlotsForDay, getBookedSlots } from '../services/availabilityService';
+import { getPublicBookingDates, isPublicHolidayReservation } from '../services/publicBookingDates';
 import { filterAvailableSlots } from '../services/timeSelectorHelpers';
 
 const BASE_TIMES = [
@@ -46,8 +47,7 @@ export function TimeSelector() {
   const [bookedTimes, setBookedTimes] = useState<string[]>([]);
   const [loadingBooked, setLoadingBooked] = useState(false);
 
-  // Generate next 14 days
-  const days = Array.from({ length: 14 }).map((_, i) => addDays(startOfToday(), i));
+  const days = getPublicBookingDates();
 
   // Clear slot conflict error when user selects a new date
   const handleDateSelect = (dateStr: string) => {
@@ -72,14 +72,14 @@ export function TimeSelector() {
 
   const getTimesForDate = (dateStr: string): string[] => {
     const date = new Date(`${dateStr}T12:00:00`);
-    if (!barberName) return [];
+    if (!barberName || isPublicHolidayReservation(dateStr)) return [];
     return filterAvailableSlots(barberName, date, BASE_TIMES, bookedTimes, serviceDuration ?? 30);
   };
 
   // For date availability preview (uses empty bookedTimes to show all schedule days)
   const dateHasSlots = (dateStr: string): boolean => {
     const date = new Date(`${dateStr}T12:00:00`);
-    if (!barberName) return false;
+    if (!barberName || isPublicHolidayReservation(dateStr)) return false;
     return filterAvailableSlots(barberName, date, BASE_TIMES, [], serviceDuration ?? 30).length > 0;
   };
 
