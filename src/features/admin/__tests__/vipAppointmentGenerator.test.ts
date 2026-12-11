@@ -61,6 +61,12 @@ type MockConfig = {
     appointment_date: string;
     appointment_time: string;
     qr_hash?: string;
+    // Chain origin stamped by the generator: which VIP row and which date of
+    // its cadence this appointment was materialized for. Survives moves and
+    // cancellations (the row keeps it while date/time/status change).
+    vip_client_id?: string | null;
+    vip_slot_date?: string | null;
+    status?: string;
   }[];
   vipAppointmentsError?: { message: string };
   services?: { id: string; price: number }[];
@@ -547,5 +553,127 @@ describe('generateVipAppointments (GitHub issue #50 — anclaje quincenal)', () 
     expect(summary.created).toBe(1);
     expect(summary.errors).toEqual([]);
     expect(insertCalls[0].appointment_date).toBe('2026-11-28');
+  });
+});
+
+describe('generateVipAppointments — la cadena no se rompe al mover o cancelar (11/12/2026)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // TODAY = Thu 2026-07-02; weekly Thursday window dates: 07-02, 07-09, 07-16.
+  const dates = (calls: Record<string, unknown>[]) => calls.map((c) => c.appointment_date).sort();
+
+  it('stamps every generated turn with its VIP row and chain date', async () => {
+    const { insertCalls } = setupSupabaseMock({
+      vipClients: [vipRow()],
+      services: [{ id: 'service-1', price: 14000 }],
+    });
+
+    await generateVipAppointments(TODAY);
+
+    expect(insertCalls).toHaveLength(3);
+    for (const call of insertCalls) {
+      expect(call.vip_client_id).toBe('vip-1');
+      expect(call.vip_slot_date).toBe(call.appointment_date);
+    }
+  });
+
+  it('does not regenerate a chain date whose turn the barber moved to another day', async () => {
+    // The 07-09 turn was moved to Fri 07-10 11:00: its slot on 07-09 is free,
+    // but the chain date was already served.
+    const { insertCalls } = setupSupabaseMock({
+      vipClients: [vipRow()],
+      vipAppointments: [
+        {
+          barber_id: 'barber-1',
+          appointment_date: '2026-07-10',
+          appointment_time: '11:00',
+          qr_hash: 'VIP-MOVED001',
+          vip_client_id: 'vip-1',
+          vip_slot_date: '2026-07-09',
+        },
+      ],
+      services: [{ id: 'service-1', price: 14000 }],
+    });
+
+    const summary = await generateVipAppointments(TODAY);
+
+    expect(dates(insertCalls)).toEqual(['2026-07-02', '2026-07-16']);
+    expect(summary.created).toBe(2);
+  });
+
+  it('does not regenerate a chain date whose turn was cancelled', async () => {
+    const { insertCalls } = setupSupabaseMock({
+      vipClients: [vipRow()],
+      existingAppointments: [
+        {
+          barber_id: 'barber-1',
+          appointment_date: '2026-07-09',
+          appointment_time: '10:00',
+          status: 'cancelled',
+        },
+      ],
+      vipAppointments: [
+        {
+          barber_id: 'barber-1',
+          appointment_date: '2026-07-09',
+          appointment_time: '10:00',
+          qr_hash: 'VIP-CANCEL01',
+          vip_client_id: 'vip-1',
+          vip_slot_date: '2026-07-09',
+          status: 'cancelled',
+        },
+      ],
+      services: [{ id: 'service-1', price: 14000 }],
+    });
+
+    await generateVipAppointments(TODAY);
+
+    expect(dates(insertCalls)).toEqual(['2026-07-02', '2026-07-16']);
+  });
+
+  it('a biweekly chain follows its chain date, not the day the turn was moved to', async () => {
+    // Served on chain date Thu 06-25 but moved to Fri 06-26: next is Thu 07-09.
+    const { insertCalls } = setupSupabaseMock({
+      vipClients: [vipRow({ frequency: 'biweekly' })],
+      vipAppointments: [
+        {
+          barber_id: 'barber-1',
+          appointment_date: '2026-06-26',
+          appointment_time: '12:00',
+          qr_hash: 'VIP-MOVED002',
+          vip_client_id: 'vip-1',
+          vip_slot_date: '2026-06-25',
+        },
+      ],
+      services: [{ id: 'service-1', price: 14000 }],
+    });
+
+    await generateVipAppointments(TODAY);
+
+    expect(dates(insertCalls)).toEqual(['2026-07-09']);
+  });
+
+  it('a moved turn of one VIP never blocks another VIP chain', async () => {
+    const { insertCalls } = setupSupabaseMock({
+      vipClients: [vipRow(), vipRow({ id: 'vip-2', client_name: 'Otro', slot_time: '11:00' })],
+      vipAppointments: [
+        {
+          barber_id: 'barber-1',
+          appointment_date: '2026-07-10',
+          appointment_time: '11:00',
+          qr_hash: 'VIP-MOVED003',
+          vip_client_id: 'vip-1',
+          vip_slot_date: '2026-07-09',
+        },
+      ],
+      services: [{ id: 'service-1', price: 14000 }],
+    });
+
+    await generateVipAppointments(TODAY);
+
+    const vip2 = insertCalls.filter((c) => c.vip_client_id === 'vip-2');
+    expect(dates(vip2)).toEqual(['2026-07-02', '2026-07-09', '2026-07-16']);
   });
 });
