@@ -4,7 +4,10 @@
 --            31/12, where the shop only takes internal bookings;
 --          - staff (authenticated) still load their OWN shifts those days, but
 --            the shift has to start at that barber's existing internal opening,
---            carry a real service, and FINISH by 15:00.
+--            carry a real service, and FINISH by 15:00;
+--          - an admin (is_admin(): jwt role 'admin', the same check as
+--            appointments_admin_all) may load for ANY barber, under the same
+--            opening, service and 15:00 rules.
 --
 -- The public wizard writes appointments DIRECTLY to public.appointments with
 -- the anon key (src/features/booking/components/Confirmation.tsx), and the
@@ -22,7 +25,9 @@
 --
 -- Identity mapping: appointments.barber_id → public.barbers.id where
 -- barbers.auth_user_id = auth.uid() (same mapping the SELECT/UPDATE policies
--- already use). There is no invented auth column.
+-- already use). There is no invented auth column. Admins are not barbers, so
+-- the own-barber check also accepts public.is_admin(); only that check is
+-- relaxed, never the opening, the service or the cutoff.
 --
 -- Requires: owner or service_role credentials.
 -- NOTE: this file is migration SOURCE; it is not applied by this change.
@@ -80,7 +85,8 @@ create policy "Appointments: authenticated insert own festive cutoff"
   with check (
     appointment_date not in (date '2026-12-24', date '2026-12-31')
     or (
-      -- 1. Own barber, starting at that barber's existing internal opening.
+      -- 1. Own barber (or an admin loading for any barber), starting at that
+      --    barber's existing internal opening.
       exists (
         select 1
         from public.barbers b
@@ -91,7 +97,7 @@ create policy "Appointments: authenticated insert own festive cutoff"
             ('Fede Diaz', time '09:00')
         ) as internal_opening(name, starts_at) on internal_opening.name = b.name
         where b.id = barber_id
-          and b.auth_user_id = auth.uid()
+          and (b.auth_user_id = auth.uid() or (select public.is_admin()))
           and appointment_time >= internal_opening.starts_at
       )
       -- 2. Real service with a positive duration, ending by 15:00.

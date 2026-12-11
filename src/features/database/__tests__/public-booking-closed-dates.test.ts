@@ -93,6 +93,26 @@ describe('2026-12-09_public_booking_closed_dates.sql', () => {
     expect(flat).toMatch(/where s\.id = service_id/i);
   });
 
+  it('lets an admin load for any barber: is_admin() relaxes ONLY the own-barber check', () => {
+    // Production grants admins everything through `appointments_admin_all`
+    // (is_admin() = jwt role 'admin'). An admin is not a barber, so without
+    // this exception the restrictive policy would reject every internal load
+    // the owner makes on 24/12 and 31/12.
+    expect(flat).toMatch(
+      /\(\s*b\.auth_user_id = auth\.uid\(\) or \(\s*select public\.is_admin\(\)\s*\)\s*\)/i
+    );
+    // The exception lives inside the barber subquery, so the opening, the real
+    // service and the 15:00 cutoff still apply to admins.
+    const adminAt = flat.search(/public\.is_admin\(\)/i);
+    const barbersAt = flat.search(/from public\.barbers b/i);
+    const openingAt = flat.search(/appointment_time >= internal_opening\.starts_at/i);
+    const cutoffAt = flat.search(/<=\s*15\s*\*\s*60/i);
+    expect(adminAt).toBeGreaterThan(barbersAt);
+    expect(adminAt).toBeLessThan(openingAt);
+    expect(cutoffAt).toBeGreaterThan(openingAt);
+    expect(flat.match(/is_admin\(\)/gi) ?? []).toHaveLength(1);
+  });
+
   it('never lets an inner column shadow the inserted row (services.barber_id)', () => {
     // public.services HAS a barber_id column: an unqualified `barber_id` inside
     // a subquery that joins services would bind to the service row (NULL for the
