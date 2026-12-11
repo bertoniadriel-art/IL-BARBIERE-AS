@@ -117,3 +117,31 @@ export function viewDates(view: AvailabilityView, from: Date = new Date()): Date
   const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
   return view === 'december' ? dates.filter((d) => d.getDay() !== 0) : dates;
 }
+
+/** Days per page of the December availability panel (20 open days -> 3 pages). */
+export const AVAILABILITY_PAGE_SIZE = 7;
+
+/** Number of pages for `total` items; always at least 1. */
+export function pageCount(total: number, size: number = AVAILABILITY_PAGE_SIZE): number {
+  return Math.max(1, Math.ceil(total / size));
+}
+
+/** Items of a page; an out-of-range page is clamped instead of returning nothing. */
+export function pageSlice<T>(items: T[], page: number, size: number = AVAILABILITY_PAGE_SIZE): T[] {
+  const safe = Math.min(Math.max(page, 0), pageCount(items.length, size) - 1);
+  return items.slice(safe * size, safe * size + size);
+}
+
+/**
+ * Page that holds today, or the next open day when today is not listed (Sunday).
+ * Before the first date it is the first page; after the last date, the last page.
+ */
+export function pageForToday(
+  dates: Date[],
+  today: Date,
+  size: number = AVAILABILITY_PAGE_SIZE
+): number {
+  const key = format(today, 'yyyy-MM-dd');
+  const idx = dates.findIndex((d) => format(d, 'yyyy-MM-dd') >= key);
+  return idx === -1 ? pageCount(dates.length, size) - 1 : Math.floor(idx / size);
+}

@@ -5,6 +5,9 @@ import {
   BASE_TIMES,
   agendaQueryRange,
   buildAgendaDates,
+  pageCount,
+  pageForToday,
+  pageSlice,
   shopToday,
   viewDates,
 } from '@/features/admin/services/agendaDays';
@@ -25,7 +28,17 @@ import { openPendingWindow, whatsAppUrl } from '@/shared/lib/whatsapp';
 import type { AppointmentStatus } from '@/shared/types';
 import { addDays, format, parseISO } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { CalendarDays, ChevronDown, ChevronUp, Crown, Download, Lock, X } from 'lucide-react';
+import {
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Crown,
+  Download,
+  Lock,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'react-qr-code';
 import { BlockTurnModal } from './BlockTurnModal';
@@ -111,6 +124,13 @@ function AvailabilityBar({
   unavailable: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(0);
+
+  // December is paged (7 days per page) so the mobile panel stays short;
+  // every time the view changes it reopens on the page that holds today.
+  useEffect(() => {
+    setPage(view === 'december' ? pageForToday(viewDates('december'), shopToday()) : 0);
+  }, [view]);
 
   const days = useMemo(() => {
     return viewDates(view).map((date) => {
@@ -121,6 +141,10 @@ function AvailabilityBar({
       return { date, dateStr, total, booked, pct };
     });
   }, [barberName, rows, view]);
+
+  const paged = view === 'december';
+  const pages = paged ? pageCount(days.length) : 1;
+  const visibleDays = paged ? pageSlice(days, page) : days;
 
   function barColor(pct: number) {
     if (pct === 0) return 'bg-white/10';
@@ -181,7 +205,7 @@ function AvailabilityBar({
           </div>
           <div className='mt-2 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300'>
             {!unavailable &&
-              days.map(({ date, dateStr, total, booked, pct }) => {
+              visibleDays.map(({ date, dateStr, total, booked, pct }) => {
                 const closed = total === 0;
                 // The 14-day view keeps its skip behavior for closed days;
                 // December shows them as «Cerrado».
@@ -230,6 +254,47 @@ function AvailabilityBar({
                 );
               })}
           </div>
+          {paged && !unavailable && pages > 1 && (
+            <nav
+              aria-label='Páginas de diciembre'
+              className='mt-2 flex items-center justify-center gap-1.5'
+            >
+              <button
+                type='button'
+                aria-label='Página anterior'
+                disabled={page === 0}
+                onClick={() => setPage((p) => Math.max(p - 1, 0))}
+                className='w-9 h-9 flex items-center justify-center rounded-xl bg-white/[0.03] border border-white/5 text-white/60 disabled:opacity-30 disabled:cursor-not-allowed'
+              >
+                <ChevronLeft className='w-4 h-4' />
+              </button>
+              {Array.from({ length: pages }, (_, i) => (
+                <button
+                  key={i}
+                  type='button'
+                  aria-label={`Página ${i + 1}`}
+                  aria-current={page === i ? 'page' : undefined}
+                  onClick={() => setPage(i)}
+                  className={`w-9 h-9 rounded-xl text-xs font-black tabular-nums transition-colors ${
+                    page === i
+                      ? 'bg-neon-cyan text-black'
+                      : 'bg-white/[0.03] border border-white/5 text-white/50 hover:text-white'
+                  }`}
+                >
+                  {i + 1}
+                </button>
+              ))}
+              <button
+                type='button'
+                aria-label='Página siguiente'
+                disabled={page === pages - 1}
+                onClick={() => setPage((p) => Math.min(p + 1, pages - 1))}
+                className='w-9 h-9 flex items-center justify-center rounded-xl bg-white/[0.03] border border-white/5 text-white/60 disabled:opacity-30 disabled:cursor-not-allowed'
+              >
+                <ChevronRight className='w-4 h-4' />
+              </button>
+            </nav>
+          )}
         </>
       )}
     </div>

@@ -71,6 +71,8 @@ it('reads the selected barber through December 31 and opens that day with free s
   render(<AgendaView barber={{ id: 'fede-test', name: 'Fede Diaz' }} />);
   fireEvent.click(screen.getByRole('button', { name: /disponibilidad próximos 14 días/i }));
   fireEvent.click(screen.getByRole('button', { name: /^diciembre$/i }));
+  // December is paged 7 days per page; Dec 31 lives on page 3.
+  fireEvent.click(await screen.findByRole('button', { name: 'Página 3' }));
 
   const day = await screen.findByRole('button', { name: /31 dic/i });
   expect(day.textContent).toContain('1/12');
