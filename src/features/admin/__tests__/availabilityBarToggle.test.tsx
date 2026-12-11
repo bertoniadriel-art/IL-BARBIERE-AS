@@ -49,6 +49,9 @@ vi.mock('@/features/admin/services/appointmentService', () => ({
   updateAppointmentStatus: vi.fn().mockResolvedValue({ error: null }),
   confirmAppointment: vi.fn(),
   moveAppointment: vi.fn(),
+  // BlockTurnModal (rendered through AgendaView) ahora usa la ventana interna.
+  internalBookingTimes: (_name: string, _date: string, _duration: number | null, base: string[]) =>
+    base,
 }));
 
 vi.mock('@/features/booking/services/availabilityService', () => ({

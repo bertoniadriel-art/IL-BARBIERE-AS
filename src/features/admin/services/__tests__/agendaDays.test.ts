@@ -1,6 +1,7 @@
+import { format } from 'date-fns';
 import { describe, expect, it } from 'vitest';
 
-import { BASE_TIMES, viewDates, viewWindow } from '../agendaDays';
+import { BASE_TIMES, agendaQueryRange, shopToday, viewDates, viewWindow } from '../agendaDays';
 
 describe('viewWindow (agenda vista diciembre)', () => {
   const today = new Date(2026, 11, 9); // Wed 2026-12-09
@@ -44,5 +45,40 @@ describe('viewWindow (agenda vista diciembre)', () => {
     expect(BASE_TIMES).toHaveLength(25);
     expect(BASE_TIMES[0]).toBe('08:00');
     expect(BASE_TIMES[24]).toBe('20:00');
+  });
+});
+
+describe('shopToday (calendario argentino)', () => {
+  it('devuelve la fecha de Buenos Aires aunque en UTC ya sea el día siguiente', () => {
+    expect(format(shopToday(new Date('2026-12-10T02:30:00Z')), 'yyyy-MM-dd')).toBe('2026-12-09');
+  });
+
+  it('mantiene la fecha en el mediodía argentino', () => {
+    expect(format(shopToday(new Date('2026-12-10T12:00:00-03:00')), 'yyyy-MM-dd')).toBe(
+      '2026-12-10'
+    );
+  });
+});
+
+describe('agendaQueryRange (lectura personal de la agenda)', () => {
+  it('december: consulta el mes completo 01/12–31/12, no sólo la ventana visible', () => {
+    expect(agendaQueryRange('december', new Date(2026, 11, 20))).toEqual({
+      from: '2026-12-01',
+      through: '2026-12-31',
+    });
+  });
+
+  it('december: el mes completo no depende de la fecha de hoy', () => {
+    expect(agendaQueryRange('december', new Date(2026, 10, 15))).toEqual({
+      from: '2026-12-01',
+      through: '2026-12-31',
+    });
+  });
+
+  it('next14: conserva el comportamiento previo (hoy hasta hoy + 14 días)', () => {
+    expect(agendaQueryRange('next14', new Date(2026, 11, 9))).toEqual({
+      from: '2026-12-09',
+      through: '2026-12-23',
+    });
   });
 });

@@ -73,8 +73,9 @@ it('reads the selected barber through December 31 and opens that day with free s
   fireEvent.click(screen.getByRole('button', { name: /^diciembre$/i }));
 
   const day = await screen.findByRole('button', { name: /31 dic/i });
-  expect(day.textContent).toContain('1/20');
-  expect(ranges).toContainEqual(['fede-test', '2026-12-09', '2026-12-31']);
+  expect(day.textContent).toContain('1/12');
+  // S7: la lectura personal trae todo diciembre, no sólo la ventana visible.
+  expect(ranges).toContainEqual(['fede-test', '2026-12-01', '2026-12-31']);
   fireEvent.click(day);
   expect(scroll).toHaveBeenCalled();
   const header = screen.getByRole('button', { name: /31 de diciembre/i });
@@ -82,6 +83,8 @@ it('reads the selected barber through December 31 and opens that day with free s
   if (!section) throw new Error('Falta el detalle del día');
   expect(within(section).getByText('Turno ficticio')).toBeInTheDocument();
   expect(within(section).getByRole('button', { name: '10:30' })).toBeInTheDocument();
+  // S7: la franja bloqueada se ve como bloqueada, no como libre ni como ocupada.
+  expect(within(section).getByText(/12:00/)).toBeInTheDocument();
   await waitFor(() => {
     expect(within(section).queryByRole('button', { name: '11:30' })).not.toBeInTheDocument();
     expect(within(section).queryByRole('button', { name: '12:00' })).not.toBeInTheDocument();

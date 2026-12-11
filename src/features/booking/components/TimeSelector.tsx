@@ -133,6 +133,12 @@ export function TimeSelector() {
                 <span className='text-[10px] uppercase font-bold mt-1'>
                   {format(date, 'MMM', { locale: es })}
                 </span>
+                {/* Día cerrado: el público lo lee como «Cerrado», no como «Vacío». */}
+                {isDisabledDay && (
+                  <span className='text-[9px] uppercase font-bold mt-0.5 text-white/25'>
+                    Cerrado
+                  </span>
+                )}
               </button>
             );
           })}

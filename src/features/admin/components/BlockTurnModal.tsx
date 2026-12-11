@@ -1,11 +1,15 @@
 'use client';
 
-import { createAppointment } from '@/features/admin/services/appointmentService';
+import {
+  createAppointment,
+  internalBookingTimes,
+} from '@/features/admin/services/appointmentService';
+import { isPublicHolidayReservation } from '@/features/booking/services/publicBookingDates';
 import { supabase } from '@/shared/lib/supabase';
 import { addDays, format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { Crown, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 const MODAL_TIMES: string[] = (() => {
   const slots: string[] = [];
@@ -70,7 +74,7 @@ export function BlockTurnModal({
   const [recurrence, setRecurrence] = useState<Recurrence>('once');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ ok: number; failed: number } | null>(null);
+  const [result, setResult] = useState<{ ok: number; failed: number; cutoff: number } | null>(null);
 
   useEffect(() => {
     if (initialDate) setDate(initialDate);
@@ -94,9 +98,18 @@ export function BlockTurnModal({
       });
   }, [isOpen, serviceId]);
 
+  const selectedService = services.find((s) => s.id === serviceId);
+  // 24/12 y 31/12 cierran a las 15:00 para el staff: sólo se ofrecen los
+  // horarios que entran en la ventana interna del barbero para esta duración.
+  const durationMin = selectedService?.duration_min ?? null;
+  const allowedTimes = useMemo(
+    () => internalBookingTimes(barber.name, date, durationMin, MODAL_TIMES),
+    [barber.name, date, durationMin]
+  );
+  const internalOnlyDay = isPublicHolidayReservation(date);
+
   if (!isOpen) return null;
 
-  const selectedService = services.find((s) => s.id === serviceId);
   const basePrice = selectedService?.price ?? 0;
   const finalPrice = isVip ? Math.round(basePrice * 0.9) : basePrice;
 
@@ -133,6 +146,7 @@ export function BlockTurnModal({
     const dates = recurrenceDates;
     let ok = 0;
     let failed = 0;
+    let cutoff = 0;
 
     for (const d of dates) {
       const { error: err } = await createAppointment({
@@ -145,18 +159,25 @@ export function BlockTurnModal({
         final_price: finalPrice,
         deposit_paid: false,
       });
-      if (err) failed++;
-      else ok++;
+      if (err) {
+        failed++;
+        if (err.name === 'InternalCutoffError') cutoff++;
+      } else ok++;
     }
 
     setLoading(false);
 
     if (ok === 0) {
-      setError('No se pudo crear ningún turno. Es posible que los horarios ya estén ocupados.');
+      // El corte de las 15:00 no es "horario ocupado": se informa el motivo real.
+      setError(
+        cutoff > 0
+          ? 'Los turnos del 24/12 y 31/12 tienen que terminar hasta las 15:00.'
+          : 'No se pudo crear ningún turno. Es posible que los horarios ya estén ocupados.'
+      );
       return;
     }
 
-    setResult({ ok, failed });
+    setResult({ ok, failed, cutoff });
   };
 
   if (result) {
@@ -171,7 +192,9 @@ export function BlockTurnModal({
           </p>
           {result.failed > 0 && (
             <p className='text-orange-400 text-sm mb-1'>
-              {result.failed} no pudo{result.failed !== 1 ? 'n' : ''} crearse (horario ocupado)
+              {result.cutoff > 0
+                ? `${result.cutoff} no pudo${result.cutoff !== 1 ? 'n' : ''} crearse: ese día el turno tiene que terminar hasta las 15:00`
+                : `${result.failed} no pudo${result.failed !== 1 ? 'n' : ''} crearse (horario ocupado)`}
             </p>
           )}
           <p className='text-white/40 text-xs mb-6'>
@@ -290,11 +313,16 @@ export function BlockTurnModal({
                 className='w-full bg-[#18181c] border border-white/10 rounded-xl px-3 py-3 text-white focus:border-neon-cyan outline-none text-sm'
               >
                 {MODAL_TIMES.map((t) => (
-                  <option key={t} value={t}>
+                  <option key={t} value={t} disabled={!allowedTimes.includes(t)}>
                     {t} hs
                   </option>
                 ))}
               </select>
+              {internalOnlyDay && (
+                <p className='mt-1 text-[10px] text-white/40 font-bold uppercase tracking-widest'>
+                  Ese día el turno tiene que terminar hasta las 15:00
+                </p>
+              )}
             </div>
           </div>
 

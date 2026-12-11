@@ -1,5 +1,10 @@
 import { getAvailableTimesForBarber } from '@/shared/config/barbers';
+import { shopToday } from '@/shared/config/shopCalendar';
 import { addDays, format } from 'date-fns';
+
+// The agenda resolves "today" from the shop calendar (Argentina time).
+// Re-exported so admin consumers keep importing their date helpers from here.
+export { shopToday };
 
 /** 30-min slots 08:00–20:00 — the widest window any barber schedule can span. */
 export const BASE_TIMES = Array.from({ length: 25 }, (_, i) => {
@@ -16,6 +21,39 @@ export type AvailabilityView = 'next14' | 'december';
 /** December 2026 view: Dec 9 through Dec 31, inclusive. */
 const DECEMBER_2026_START = new Date(2026, 11, 9);
 const DECEMBER_2026_DAYS = 23;
+
+/** December 2026 personal read: the WHOLE month, not just the visible window. */
+const DECEMBER_2026_FIRST_DAY = '2026-12-01';
+const DECEMBER_2026_LAST_DAY = '2026-12-31';
+
+export interface AgendaQueryRange {
+  from: string;
+  through: string;
+}
+
+/**
+ * Dates the personal agenda READS from `appointments`.
+ *
+ * - 'december': always 2026-12-01..2026-12-31. The view starts on Dec 9 and
+ *   the barber must still see every turno of the month (S7): showing a month
+ *   while querying only the visible window silently hides turns.
+ * - 'next14': unchanged previous behavior — today through today + 14 days.
+ *
+ * "Today" comes from the shop calendar, so a UTC runtime never reads the
+ * wrong day.
+ */
+export function agendaQueryRange(
+  view: AvailabilityView,
+  from: Date = shopToday()
+): AgendaQueryRange {
+  if (view === 'december') {
+    return { from: DECEMBER_2026_FIRST_DAY, through: DECEMBER_2026_LAST_DAY };
+  }
+  return {
+    from: format(from, 'yyyy-MM-dd'),
+    through: format(addDays(from, AGENDA_DAYS_AHEAD), 'yyyy-MM-dd'),
+  };
+}
 
 /**
  * First day and length of the availability panel window.

@@ -1,10 +1,11 @@
 'use client';
 
 import {
-  AGENDA_DAYS_AHEAD,
   type AvailabilityView,
   BASE_TIMES,
+  agendaQueryRange,
   buildAgendaDates,
+  shopToday,
   viewDates,
 } from '@/features/admin/services/agendaDays';
 import {
@@ -697,6 +698,22 @@ function DaySection({
             </div>
           )}
 
+          {/* Blocked slots (personal time + VIP reservations). They are neither
+              free nor an appointment, so they get their own read-only chips:
+              the day must show what is free, occupied and blocked (S7). */}
+          {blockedSlots.length > 0 && (
+            <div className='flex gap-1.5 flex-wrap mb-3 px-1'>
+              {blockedSlots.map((slot) => (
+                <span
+                  key={slot}
+                  className='text-[10px] font-bold px-2 py-0.5 rounded-md bg-red-500/10 border border-red-500/20 text-red-400'
+                >
+                  🔒 {slot}
+                </span>
+              ))}
+            </div>
+          )}
+
           {/* Appointment cards */}
           <div className='flex flex-col gap-2'>
             {rows.map((row) => (
@@ -763,11 +780,9 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
     try {
       setLoading(true);
       setAgendaError(false);
-      const now = new Date();
-      const today = format(now, 'yyyy-MM-dd');
-      const limit = format(addDays(now, AGENDA_DAYS_AHEAD), 'yyyy-MM-dd');
-      const from = view === 'december' && '2026-12-09' < today ? '2026-12-09' : today;
-      const through = view === 'december' && '2026-12-31' > limit ? '2026-12-31' : limit;
+      // December reads the whole month; the 14-day view keeps its rolling
+      // window. Both dates come from the shop calendar (Argentina time).
+      const { from, through } = agendaQueryRange(view);
       const { data, error } = await supabase
         .from('appointments')
         .select(
@@ -837,11 +852,11 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
   // working day with zero appointments must still render, otherwise its
   // free-slot chips never appear and it can never receive its first booking.
   const sortedDates = useMemo(() => {
-    if (view === 'next14') return buildAgendaDates(barber.name, Object.keys(byDate));
+    if (view === 'next14') return buildAgendaDates(barber.name, Object.keys(byDate), shopToday());
     const month = viewDates(view).map((date) => format(date, 'yyyy-MM-dd'));
     return [...new Set([...month, ...Object.keys(byDate)])].sort();
   }, [barber.name, byDate, view]);
-  const todayRows = byDate[format(new Date(), 'yyyy-MM-dd')] ?? [];
+  const todayRows = byDate[format(shopToday(), 'yyyy-MM-dd')] ?? [];
 
   // Every unconfirmed turno in the window, pinned at the top so the barber sees
   // exactly what needs confirming the moment the agenda loads — no scrolling

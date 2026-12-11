@@ -25,6 +25,11 @@ it('shows dates through the 31st, keeps VIP dates closed, and loads actual choic
   expect(screen.getByRole('button', { name: /09 dic$/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /24 dic/i })).toBeDisabled();
   expect(screen.getByRole('button', { name: /31 dic/i })).toBeDisabled();
+  // El público lee «Cerrado» en las dos fechas que el local maneja por dentro.
+  expect(screen.getByRole('button', { name: /24 dic/i })).toHaveTextContent('Cerrado');
+  expect(screen.getByRole('button', { name: /31 dic/i })).toHaveTextContent('Cerrado');
+  // Santi abre el lunes 28/12: el día queda reservable para el público.
+  expect(screen.getByRole('button', { name: /28 dic/i })).toBeEnabled();
   expect(screen.queryByRole('button', { name: /1 ene/i })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /30 dic/i }));
   expect(await screen.findByRole('button', { name: '11:00' })).toBeInTheDocument();

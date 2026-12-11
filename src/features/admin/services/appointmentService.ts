@@ -1,7 +1,87 @@
+import { isPublicHolidayReservation } from '@/features/booking/services/publicBookingDates';
+import { getAvailableTimesForBarber } from '@/shared/config/barbers';
+import { slotEnd } from '@/shared/lib/slots';
 import { supabase } from '@/shared/lib/supabase-client';
 import type { AppointmentStatus } from '@/shared/types';
 
 export type MoveError = { type: 'slot_occupied' } | Error;
+
+/** Closing time on 24/12 and 31/12: the shift has to END by then (S5). */
+const INTERNAL_CUTOFF = '15:00';
+
+/**
+ * Distinguishes a contract rejection from a database error, so consumers can
+ * report the cutoff instead of a generic "slot occupied" message.
+ */
+function internalCutoffFailure(message: string): Error {
+  const error = new Error(message);
+  error.name = 'InternalCutoffError';
+  return error;
+}
+
+/**
+ * S5 — 24/12 y 31/12 están cerrados al público pero el staff carga sus propios
+ * turnos por dentro, y esos turnos tienen que TERMINAR a las 15:00 (último
+ * inicio 14:30 en 30 min, 14:00 en 60 min).
+ *
+ * El enforcement real es server-side: la policy RLS restrictiva de
+ * src/features/database/migrations/2026-12-09_public_booking_closed_dates.sql.
+ * Esto evita que el camino de escritura del cliente dispare un insert que el
+ * servidor va a rechazar. Falla cerrado: sin duración conocida no se puede
+ * probar que el turno entra, así que se rechaza.
+ *
+ * `slotEnd` suma minutos y nunca vuelve a 00:00, así que un turno de las 23:30
+ * no se cuela por wrap de medianoche.
+ */
+export function internalCutoffError(
+  appointmentDate: string,
+  appointmentTime: string,
+  durationMin: number | null | undefined
+): Error | null {
+  if (!isPublicHolidayReservation(appointmentDate)) return null;
+
+  if (!isUsableDuration(durationMin)) {
+    return internalCutoffFailure('Servicio inválido: no se puede validar la duración del turno.');
+  }
+
+  if (slotEnd(appointmentTime, durationMin) > INTERNAL_CUTOFF) {
+    return internalCutoffFailure(
+      'Los turnos del 24/12 y 31/12 tienen que terminar hasta las 15:00.'
+    );
+  }
+
+  return null;
+}
+
+function isUsableDuration(durationMin: number | null | undefined): durationMin is number {
+  return durationMin != null && Number.isFinite(durationMin) && durationMin > 0;
+}
+
+/**
+ * Times a staff member may pick for `appointmentDate`.
+ *
+ * Ordinary dates return `baseTimes` untouched — the modals keep their historical
+ * grid. On 24/12 and 31/12 the list comes from the barber's own window in
+ * src/shared/config/barbers.ts (existing opening → 15:00) filtered by the real
+ * service duration. Without a usable duration, or for a barber the config does
+ * not know, the list is empty (fail closed).
+ */
+export function internalBookingTimes(
+  barberName: string,
+  appointmentDate: string,
+  durationMin: number | null | undefined,
+  baseTimes: string[]
+): string[] {
+  if (!isPublicHolidayReservation(appointmentDate)) return baseTimes;
+  if (!isUsableDuration(durationMin)) return [];
+
+  return getAvailableTimesForBarber(
+    barberName,
+    new Date(`${appointmentDate}T12:00`),
+    baseTimes,
+    durationMin
+  );
+}
 
 export async function updateAppointmentStatus(
   id: string,
@@ -112,6 +192,25 @@ export async function createAppointment(payload: {
   deposit_paid: boolean;
 }): Promise<{ error: Error | null; qr_hash: string | null }> {
   if (!supabase) return { error: new Error('Supabase no configurado'), qr_hash: null };
+
+  // S5: la duración sale de la tabla services (nunca del llamador) y un
+  // servicio inexistente falla cerrado.
+  if (isPublicHolidayReservation(payload.appointment_date)) {
+    const { data: serviceRow } = await supabase
+      .from('services')
+      .select('duration_min')
+      .eq('id', payload.service_id)
+      .single();
+
+    const durationMin = (serviceRow as { duration_min?: number } | null)?.duration_min ?? null;
+    const cutoffError = internalCutoffError(
+      payload.appointment_date,
+      payload.appointment_time,
+      durationMin
+    );
+    if (cutoffError) return { error: cutoffError, qr_hash: null };
+  }
+
   const qr_hash = `MANUAL-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const { error } = await supabase.from('appointments').insert({
     ...payload,
