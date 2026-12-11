@@ -1,11 +1,16 @@
 'use client';
 
-import { createAppointment } from '@/features/admin/services/appointmentService';
+import {
+  createAppointment,
+  internalBookingTimes,
+} from '@/features/admin/services/appointmentService';
+import { isPublicHolidayReservation } from '@/features/booking/services/publicBookingDates';
 import { getVipDiscountPercent } from '@/features/booking/services/vipDiscountService';
+import { shopToday } from '@/shared/config/shopCalendar';
 import { supabase } from '@/shared/lib/supabase';
 import { format } from 'date-fns';
 import { Download } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'react-qr-code';
 
 interface QuickAddModalProps {
@@ -41,8 +46,16 @@ function getNextRoundHour(): string {
 }
 
 function todayStr() {
-  return format(new Date(), 'yyyy-MM-dd');
+  // Calendario argentino: el día del turno no depende del timezone del runtime.
+  return format(shopToday(), 'yyyy-MM-dd');
 }
+
+/**
+ * Horarios ofrecidos para una fecha. En días normales es la grilla histórica del
+ * modal, sin cambios. El 24/12 y el 31/12 están cerrados al público: sólo se
+ * ofrece la ventana interna de cada barbero y el turno tiene que TERMINAR a las
+ * 15:00, así que la duración del servicio recorta el último inicio.
+ */
 
 // Integer pesos rounded to nearest 100 — matches the public booking flow's
 // computeFinalPrice() so quick-add and public bookings report consistent totals.
@@ -106,6 +119,13 @@ export function QuickAddModal({ barber, isOpen, onClose, onSuccess }: QuickAddMo
     if (svc) setPrice(String(computeDiscountedPrice(svc.price, vipDiscountPercent)));
   }, [serviceId, vipDiscountPercent, services, priceEdited]);
 
+  const internalOnlyDay = isPublicHolidayReservation(date);
+  const durationMin = services.find((s) => s.id === serviceId)?.duration_min ?? null;
+  const allowedTimes = useMemo(
+    () => internalBookingTimes(barber.name, date, durationMin, MODAL_TIMES),
+    [barber.name, date, durationMin]
+  );
+
   function handleServiceChange(id: string) {
     setServiceId(id);
     setPriceEdited(false);
@@ -141,6 +161,17 @@ export function QuickAddModal({ barber, isOpen, onClose, onSuccess }: QuickAddMo
     }
     if (!serviceId) {
       setError('Seleccioná un servicio.');
+      return;
+    }
+    // 24/12 y 31/12: el turno tiene que entrar en la ventana interna y terminar
+    // hasta las 15:00. Se valida acá además de deshabilitar la opción, porque
+    // sólo el submit prueba que no se inserta nada.
+    if (!allowedTimes.includes(time)) {
+      setError(
+        internalOnlyDay
+          ? 'Ese día los turnos van dentro del horario del barbero y tienen que terminar hasta las 15:00.'
+          : 'Elegí un horario válido para ese día.'
+      );
       return;
     }
 
@@ -308,11 +339,16 @@ export function QuickAddModal({ barber, isOpen, onClose, onSuccess }: QuickAddMo
               className='w-full bg-[#18181c] border border-white/10 rounded-xl px-4 py-3 text-white focus:border-neon-cyan outline-none'
             >
               {MODAL_TIMES.map((t) => (
-                <option key={t} value={t}>
+                <option key={t} value={t} disabled={!allowedTimes.includes(t)}>
                   {t} hs
                 </option>
               ))}
             </select>
+            {internalOnlyDay && (
+              <p className='mt-1 text-[10px] text-white/40 font-bold uppercase tracking-widest'>
+                Cierre interno: el turno tiene que terminar hasta las 15:00
+              </p>
+            )}
           </div>
 
           {/* Client name */}

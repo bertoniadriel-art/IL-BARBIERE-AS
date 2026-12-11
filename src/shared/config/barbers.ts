@@ -7,9 +7,16 @@ import { isArgentineHoliday } from './holidays';
 export type { WeeklySchedule, DayWindow, VacationBlock } from '../types';
 
 // Diciembre 2026 (Adriel, 09/12): Fede cierra a las 19:30 de martes a viernes, solo
-// este mes. La regla semanal (19:00) no cambia. 24/12 y 31/12 quedan fuera a
-// propósito: esas fechas las maneja el equipo por su circuito interno.
+// este mes. La regla semanal (19:00) no cambia. 24/12 y 31/12 llevan su propia
+// ventana interna (ver abajo): el público no reserva esas fechas.
 const FEDE_DEC_2026_WINDOW = { from: '09:00', to: '19:30' } as const;
+
+// 24/12 y 31/12: el público los ve «Cerrado» todo el día y el servidor rechaza la
+// reserva anónima. Santi y Fede cargan sus propios turnos por dentro hasta las
+// 15:00: la ventana arranca en la apertura vigente del día y un turno tiene que
+// TERMINAR a las 15:00, así que el último de 30 min empieza 14:30.
+const SANTI_DEC_FESTIVE_INTERNAL = { from: '10:00', to: '15:00' } as const;
+const FEDE_DEC_FESTIVE_INTERNAL = { from: '09:00', to: '15:00' } as const;
 
 export const BARBERS_CONFIG: Record<string, Barber> = {
   'Santi Ducca': {
@@ -30,11 +37,18 @@ export const BARBERS_CONFIG: Record<string, Barber> = {
     },
     // One-off date window: only Sat 2026-11-21 runs 10:00–15:30. The regular
     // Saturday window stays 10:00–14:00 and applies again from 2026-11-28.
-    // Mon 2026-12-21: Santi works that Monday with the Tue–Fri window.
+    // Mon 2026-12-21 and Mon 2026-12-28: Santi works those Mondays with the
+    // Tue–Fri window. 24/12 and 31/12 are internal-only, until 15:00.
     dateWindows: {
       '2026-11-21': { from: '10:00', to: '15:30' },
       '2026-12-21': { from: '10:00', to: '19:00' },
+      '2026-12-24': SANTI_DEC_FESTIVE_INTERNAL,
+      '2026-12-28': { from: '10:00', to: '19:00' },
+      '2026-12-31': SANTI_DEC_FESTIVE_INTERNAL,
     },
+    // Fri 2027-01-01: the shop stays closed (national holiday outside the
+    // 2026 holiday table).
+    closedDates: ['2027-01-01'],
     vacations: [],
   },
   'Fede Diaz': {
@@ -53,9 +67,9 @@ export const BARBERS_CONFIG: Record<string, Barber> = {
       // 0 = Sun — omitted means off
       // 1 = Mon — omitted means off
     },
-    // December 2026 only: 19:30 close Tue–Fri, plus Mon 2026-12-28 open
-    // 09:00–19:30. Mon 2026-12-21 stays closed (no entry). 24/12 and 31/12 are
-    // intentionally absent.
+    // December 2026 only: 19:30 close Tue–Fri, plus Mon 2026-12-21 and Mon
+    // 2026-12-28 open 09:00–19:30. 24/12 and 31/12 are internal-only, until
+    // 15:00 (public insert rejected server-side).
     dateWindows: {
       '2026-12-10': FEDE_DEC_2026_WINDOW,
       '2026-12-11': FEDE_DEC_2026_WINDOW,
@@ -63,14 +77,18 @@ export const BARBERS_CONFIG: Record<string, Barber> = {
       '2026-12-16': FEDE_DEC_2026_WINDOW,
       '2026-12-17': FEDE_DEC_2026_WINDOW,
       '2026-12-18': FEDE_DEC_2026_WINDOW,
+      '2026-12-21': FEDE_DEC_2026_WINDOW,
       '2026-12-22': FEDE_DEC_2026_WINDOW,
       '2026-12-23': FEDE_DEC_2026_WINDOW,
+      '2026-12-24': FEDE_DEC_FESTIVE_INTERNAL,
       '2026-12-28': FEDE_DEC_2026_WINDOW,
       '2026-12-29': FEDE_DEC_2026_WINDOW,
       '2026-12-30': FEDE_DEC_2026_WINDOW,
+      '2026-12-31': FEDE_DEC_FESTIVE_INTERNAL,
     },
-    // Sat 2027-01-02: closed for Fede (that date only).
-    closedDates: ['2027-01-02'],
+    // Fri 2027-01-01: the shop stays closed (national holiday outside the 2026
+    // holiday table). Sat 2027-01-02: closed for Fede (that date only).
+    closedDates: ['2027-01-01', '2027-01-02'],
     vacations: [],
   },
 };

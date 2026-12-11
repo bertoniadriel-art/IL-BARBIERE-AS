@@ -1,5 +1,7 @@
 'use client';
 
+import { internalBookingTimes } from '@/features/admin/services/appointmentService';
+import { isPublicHolidayReservation } from '@/features/booking/services/publicBookingDates';
 import { useDashboardMetrics } from '@/shared/hooks/useDashboardMetrics';
 import { supabase } from '@/shared/lib/supabase';
 import type { Appointment } from '@/shared/types';
@@ -25,6 +27,13 @@ interface CalendarViewProps {
   onMutated?: () => void;
 }
 
+interface ServiceOption {
+  id: string;
+  name: string;
+  price: number;
+  duration_min: number;
+}
+
 export function CalendarView({ barber, onMutated }: CalendarViewProps) {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -37,8 +46,27 @@ export function CalendarView({ barber, onMutated }: CalendarViewProps) {
   const [overbookClientName, setOverbookClientName] = useState<string>('');
   const [overbookClientPhone, setOverbookClientPhone] = useState<string>('');
   const [overbookPrice, setOverbookPrice] = useState<string>('');
+  const [overbookServiceId, setOverbookServiceId] = useState<string>('');
+  const [services, setServices] = useState<ServiceOption[]>([]);
   const [isCreatingOverbook, setIsCreatingOverbook] = useState(false);
   const [overbookError, setOverbookError] = useState<string | null>(null);
+
+  // 24/12 y 31/12 son los únicos días donde el sobreturno necesita un servicio:
+  // su duración real es la única forma confiable de probar que el turno termina
+  // a las 15:00. En cualquier otro día el flujo queda EXACTAMENTE como estaba
+  // (sin service_id, sin catálogo, sin selector).
+  const overbookNeedsService = isPublicHolidayReservation(overbookDate);
+
+  useEffect(() => {
+    if (!isOverbookModalOpen || !overbookNeedsService || !supabase) return;
+    supabase
+      .from('services')
+      .select('id, name, price, duration_min')
+      .order('price', { ascending: true })
+      .then(({ data }: { data: ServiceOption[] | null }) => {
+        if (data) setServices(data);
+      });
+  }, [isOverbookModalOpen, overbookNeedsService]);
 
   const start = startOfMonth(currentMonth);
   const end = endOfMonth(currentMonth);
@@ -136,12 +164,41 @@ export function CalendarView({ barber, onMutated }: CalendarViewProps) {
     setOverbookClientName('');
     setOverbookClientPhone('');
     setOverbookPrice('');
+    setOverbookServiceId('');
     setOverbookError(null);
   };
 
   const handleCreateOverbook = async () => {
     if (!supabase || !barber?.id) return;
     if (!overbookClientName || !overbookTime || !overbookDate) return;
+
+    const selectedService = overbookNeedsService
+      ? services.find((svc) => svc.id === overbookServiceId)
+      : undefined;
+
+    if (overbookNeedsService) {
+      if (!selectedService) {
+        setOverbookError('Elegí el servicio del turno (de ahí sale la duración).');
+        return;
+      }
+
+      // S5: el 24/12 y el 31/12 cierran a las 15:00 para el staff y la apertura
+      // vigente de cada barbero sigue valiendo. Con la duración real del
+      // servicio se puede probar que el turno entra; sin eso no se manda al
+      // servidor (que también lo rechaza con la policy restrictiva).
+      const fitsInternalWindow = internalBookingTimes(
+        barber.name,
+        overbookDate,
+        selectedService.duration_min,
+        [overbookTime]
+      );
+      if (fitsInternalWindow.length === 0) {
+        setOverbookError(
+          'Ese día el turno tiene que entrar en el horario del barbero y terminar hasta las 15:00.'
+        );
+        return;
+      }
+    }
 
     setIsCreatingOverbook(true);
     setOverbookError(null);
@@ -157,6 +214,9 @@ export function CalendarView({ barber, onMutated }: CalendarViewProps) {
         final_price: overbookPrice ? Number(overbookPrice) : null,
         qr_hash: `MANUAL-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
       };
+
+      // Sólo los días con corte interno llevan servicio (fuente de la duración).
+      if (selectedService) payload.service_id = selectedService.id;
 
       const { error } = await supabase.from('appointments').insert(payload);
 
@@ -195,6 +255,7 @@ export function CalendarView({ barber, onMutated }: CalendarViewProps) {
         setOverbookClientName('');
         setOverbookClientPhone('');
         setOverbookPrice('');
+        setOverbookServiceId('');
         setOverbookError(null);
         onMutated?.();
       }
@@ -420,6 +481,28 @@ export function CalendarView({ barber, onMutated }: CalendarViewProps) {
               </p>
             </div>
             <div className='space-y-4 mt-4'>
+              {overbookNeedsService && (
+                <div>
+                  <label className='block text-[10px] uppercase tracking-[0.2em] text-white/40 mb-2 font-bold'>
+                    Servicio
+                  </label>
+                  <select
+                    value={overbookServiceId}
+                    onChange={(e) => setOverbookServiceId(e.target.value)}
+                    className='w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-neon-cyan'
+                  >
+                    <option value=''>Elegí el servicio</option>
+                    {services.map((svc) => (
+                      <option key={svc.id} value={svc.id}>
+                        {svc.name} · {svc.duration_min}min
+                      </option>
+                    ))}
+                  </select>
+                  <p className='mt-1 text-[10px] text-white/40 font-bold uppercase tracking-[0.2em]'>
+                    Ese día el turno tiene que terminar hasta las 15:00
+                  </p>
+                </div>
+              )}
               <div className='grid grid-cols-2 gap-3'>
                 <div>
                   <label className='block text-[10px] uppercase tracking-[0.2em] text-white/40 mb-2 font-bold'>
@@ -487,7 +570,13 @@ export function CalendarView({ barber, onMutated }: CalendarViewProps) {
             )}
             <button
               type='button'
-              disabled={isCreatingOverbook || !overbookClientName || !overbookDate || !overbookTime}
+              disabled={
+                isCreatingOverbook ||
+                !overbookClientName ||
+                !overbookDate ||
+                !overbookTime ||
+                (overbookNeedsService && !overbookServiceId)
+              }
               onClick={handleCreateOverbook}
               className='mt-4 w-full py-3 rounded-2xl bg-red-600 text-white font-black uppercase tracking-[0.25em] text-[11px] hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-[0_0_20px_rgba(239,68,68,0.5)]'
             >
