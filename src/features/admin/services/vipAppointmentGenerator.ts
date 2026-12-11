@@ -59,7 +59,17 @@ type VipAnchorRow = {
   barber_id: string | null;
   appointment_date: string;
   appointment_time: string;
+  // Chain origin (2026-12-11): the VIP row and the cadence date this turn was
+  // generated for. Kept when the barber moves or cancels the turn, so the
+  // chain neither regenerates that date nor shifts its biweekly anchor.
+  // Null on legacy rows created before the column existed.
+  vip_client_id?: string | null;
+  vip_slot_date?: string | null;
 };
+
+function chainKey(vipClientId: string, date: string): string {
+  return `${vipClientId}|${date}`;
+}
 
 const WINDOW_DAYS = 15;
 // Cadence of a `'biweekly'` VIP slot anchored on its last materialized
@@ -212,7 +222,10 @@ export async function generateVipAppointments(
   // batch, over generator-created rows only. Weekly rows and the existing
   // window pre-check below are unaffected.
   const lastVipDateBySlot = new Map<string, string>();
-  const needsAnchor = vipClients.some((row) => row.frequency === 'biweekly');
+  // Chain dates already served by a generated turn, whatever happened to it
+  // afterwards (moved, cancelled, attended): never generated twice.
+  const servedChainDates = new Set<string>();
+  const lastChainDateByClient = new Map<string, string>();
   const barberIds = Array.from(
     new Set(
       vipClients
@@ -221,10 +234,10 @@ export async function generateVipAppointments(
     )
   );
 
-  if (needsAnchor && barberIds.length > 0) {
+  if (barberIds.length > 0) {
     const { data: anchorData, error: anchorError } = await supabase
       .from('appointments')
-      .select('barber_id, appointment_date, appointment_time')
+      .select('barber_id, appointment_date, appointment_time, vip_client_id, vip_slot_date')
       .like('qr_hash', 'VIP-%')
       .in('barber_id', barberIds);
 
@@ -232,6 +245,16 @@ export async function generateVipAppointments(
     // leave a VIP without a turn). Fall back to the unanchored window behavior.
     if (!anchorError) {
       for (const anchor of (anchorData ?? []) as VipAnchorRow[]) {
+        if (anchor.vip_client_id && anchor.vip_slot_date) {
+          servedChainDates.add(chainKey(anchor.vip_client_id, anchor.vip_slot_date));
+          const prev = lastChainDateByClient.get(anchor.vip_client_id);
+          if (!prev || anchor.vip_slot_date > prev) {
+            lastChainDateByClient.set(anchor.vip_client_id, anchor.vip_slot_date);
+          }
+          // A stamped row may have been moved: its current date/time say
+          // nothing about the slot, so it never feeds the legacy slot anchor.
+          continue;
+        }
         const key = vipSlotKey(
           anchor.barber_id,
           weekdayFromIsoDate(anchor.appointment_date),
@@ -257,7 +280,11 @@ export async function generateVipAppointments(
     }
 
     const slot = vipSlotKey(row.barber_id, row.day_of_week, row.slot_time);
-    const lastVipDate = slot ? (lastVipDateBySlot.get(slot) ?? null) : null;
+    const bySlot = slot ? (lastVipDateBySlot.get(slot) ?? null) : null;
+    const byChain = lastChainDateByClient.get(row.id) ?? null;
+    // Latest of the stamped chain date and the legacy (unstamped) slot anchor.
+    const lastVipDate =
+      bySlot && byChain ? (bySlot > byChain ? bySlot : byChain) : (bySlot ?? byChain);
 
     const dates = datesForRow(row, windowStart, windowEnd, lastVipDate);
     for (const date of dates) {
@@ -307,7 +334,7 @@ export async function generateVipAppointments(
     const time = row.slot_time as string;
     const key = slotKey(row.barber_id, date, time);
 
-    if (existingKeys.has(key)) {
+    if (existingKeys.has(key) || servedChainDates.has(chainKey(row.id, date))) {
       summary.skippedExisting += 1;
       continue;
     }
@@ -336,6 +363,8 @@ export async function generateVipAppointments(
       qr_hash: qrHash,
       status: 'confirmed',
       is_fixed_weekly: true,
+      vip_client_id: row.id,
+      vip_slot_date: date,
       final_price: finalPrice,
       deposit_paid: true,
     });
