@@ -16,6 +16,10 @@ vi.mock('@/shared/lib/supabase', () => ({
           return q;
         },
         not: () => q,
+        // El panel también pide los turnos pasados sin cerrar (#43):
+        // este stub no filtra, sólo tiene que soportar la cadena.
+        lt: () => q,
+        in: () => q,
         gte: (_k: string, v: string) => {
           from = v;
           return q;

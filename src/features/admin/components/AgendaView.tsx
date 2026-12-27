@@ -41,7 +41,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'react-qr-code';
+import { CLOSING_MESSAGES, UNCLOSED_STATUSES, isPastUnclosed } from '../lib/appointments-closing';
 import { BlockTurnModal } from './BlockTurnModal';
+import { Toast, type ToastState } from './Toast';
 
 const TIME_SLOTS = BASE_TIMES;
 
@@ -306,11 +308,13 @@ function AppointmentCard({
   row,
   onStatusChange,
   onMoved,
+  onWriteError,
   isVip = false,
 }: {
   row: AppointmentRow;
   onStatusChange: (id: string, next: AppointmentStatus) => void;
   onMoved: () => void;
+  onWriteError: (message: string, retry: () => void) => void;
   isVip?: boolean;
 }) {
   const time = row.appointment_time?.slice(0, 5) ?? '';
@@ -389,6 +393,8 @@ function AppointmentCard({
     setIsCancelling(false);
     if (error) {
       whatsappTab?.go(null);
+      // S3/#46 — antes salía en silencio y el turno seguía abierto.
+      onWriteError(CLOSING_MESSAGES.cancel, handleCancel);
       return;
     }
     // Let the barber notify the client that the turno was cancelled.
@@ -660,6 +666,7 @@ function DaySection({
   barber,
   onStatusChange,
   onMoved,
+  onWriteError,
   sectionRef,
   vipNames,
 }: {
@@ -668,6 +675,7 @@ function DaySection({
   barber: { id: string; name: string };
   onStatusChange: (id: string, next: AppointmentStatus) => void;
   onMoved: () => void;
+  onWriteError: (message: string, retry: () => void) => void;
   sectionRef?: (el: HTMLDivElement | null) => void;
   vipNames: Set<string>;
 }) {
@@ -787,6 +795,7 @@ function DaySection({
                 row={row}
                 onStatusChange={onStatusChange}
                 onMoved={onMoved}
+                onWriteError={onWriteError}
                 isVip={vipNames.has(row.client_name ?? '')}
               />
             ))}
@@ -820,6 +829,12 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
   const [view, setView] = useState<AvailabilityView>('next14');
   const requestId = useRef(0);
   const [rows, setRows] = useState<AppointmentRow[]>([]);
+  // S1/#43 — turnos de días pasados que siguen abiertos. Van en su propio
+  // estado porque no son parte de la agenda (hoy → +14): si se mezclaran,
+  // el día pasado aparecería como sección con chips de reserva en el pasado.
+  const [unclosedRows, setUnclosedRows] = useState<AppointmentRow[]>([]);
+  const [closingId, setClosingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [vipNames, setVipNames] = useState<Set<string>>(new Set());
   const dayRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -848,11 +863,13 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
       // December reads the whole month; the 14-day view keeps its rolling
       // window. Both dates come from the shop calendar (Argentina time).
       const { from, through } = agendaQueryRange(view);
+      const today = format(new Date(), 'yyyy-MM-dd');
+      const columns =
+        'id, status, deposit_paid, final_price, client_name, client_phone, appointment_date, appointment_time, qr_hash, barber_id, is_fixed_weekly, services(name, duration_min)';
+
       const { data, error } = await supabase
         .from('appointments')
-        .select(
-          'id, status, deposit_paid, final_price, client_name, client_phone, appointment_date, appointment_time, qr_hash, barber_id, is_fixed_weekly, services(name, duration_min)'
-        )
+        .select(columns)
         .eq('barber_id', barber.id)
         .gte('appointment_date', from)
         .lte('appointment_date', through)
@@ -866,6 +883,22 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
         return;
       }
       setRows((data as AppointmentRow[]) ?? []);
+
+      // S1/#43 — la consulta de arriba arranca en hoy, así que un turno
+      // confirmed/pending de ayer nunca entraba al panel. Se pide aparte con
+      // el filtro exacto del informe semanal: estado abierto y fecha pasada.
+      const { data: unclosed } = await supabase
+        .from('appointments')
+        .select(columns)
+        .eq('barber_id', barber.id)
+        .lt('appointment_date', today)
+        .in('status', [...UNCLOSED_STATUSES])
+        .order('appointment_date', { ascending: true })
+        .order('appointment_time', { ascending: true });
+
+      setUnclosedRows(
+        ((unclosed as AppointmentRow[]) ?? []).filter((r) => isPastUnclosed(r, today))
+      );
     } catch {
       if (id === requestId.current) setAgendaError(true);
     } finally {
@@ -883,6 +916,7 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
 
   async function handleStatusChange(id: string, next: AppointmentStatus) {
     if (id.startsWith('mock-')) return;
+    setToast(null);
     const prev = rows;
     setRows(rows.map((r) => (r.id === id ? { ...r, status: next } : r)));
 
@@ -893,6 +927,8 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
       if (error) {
         whatsappTab.go(null);
         setRows(prev);
+        // S3/#46 — revertir en silencio hacía creer que el turno se confirmó.
+        setToast({ message: CLOSING_MESSAGES.close, onRetry: () => handleStatusChange(id, next) });
         return;
       }
       whatsappTab.go(whatsappUrl);
@@ -900,7 +936,30 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
     }
 
     const { error } = await updateAppointmentStatus(id, next);
-    if (error) setRows(prev);
+    if (error) {
+      setRows(prev);
+      setToast({ message: CLOSING_MESSAGES.close, onRetry: () => handleStatusChange(id, next) });
+    }
+  }
+
+  // Cierre de un turno de un día pasado (S1/#43). Reusa la misma escritura que
+  // usa la agenda, y la lista solo se acorta cuando el servidor confirmó.
+  async function handleClosePast(id: string, next: AppointmentStatus) {
+    if (id.startsWith('mock-')) return;
+    setToast(null);
+    setClosingId(id);
+    const { error } = await updateAppointmentStatus(id, next);
+    setClosingId(null);
+    if (error) {
+      setToast({ message: CLOSING_MESSAGES.close, onRetry: () => handleClosePast(id, next) });
+      return;
+    }
+    setUnclosedRows((prev) => prev.filter((r) => r.id !== id));
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, status: next } : r)));
+  }
+
+  function reportWriteError(message: string, retry: () => void) {
+    setToast({ message, onRetry: retry });
   }
 
   // Group by date, sorted ascending
@@ -963,6 +1022,52 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
           </div>
         ))}
       </div>
+
+      {/* S1/#43 — turnos abiertos de días pasados, antes que cualquier otra cosa */}
+      {!loading && unclosedRows.length > 0 && (
+        <div className='mb-6 glass-card border border-red-500/30 rounded-2xl p-4'>
+          <p className='text-[10px] uppercase tracking-[0.2em] text-red-400 font-black mb-3 flex items-center gap-2'>
+            <span className='w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse inline-block' />
+            Sin cerrar ({unclosedRows.length})
+          </p>
+          <div className='space-y-2'>
+            {unclosedRows.map((r) => (
+              <div
+                key={r.id}
+                className='flex items-center justify-between gap-3 rounded-xl bg-white/[0.03] border border-white/5 px-3 py-2'
+              >
+                <div className='min-w-0'>
+                  <span className='block font-bold text-white text-sm truncate max-w-[45vw]'>
+                    {r.client_name || 'Cliente sin nombre'}
+                  </span>
+                  <span className='text-white/40 text-[11px]'>
+                    {format(parseISO(r.appointment_date), 'd MMM', { locale: es })} ·{' '}
+                    {r.appointment_time?.slice(0, 5)} hs
+                  </span>
+                </div>
+                <div className='flex-shrink-0 flex gap-1.5'>
+                  <button
+                    type='button'
+                    disabled={closingId === r.id}
+                    onClick={() => handleClosePast(r.id, 'attended')}
+                    className='px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-black uppercase tracking-wide hover:bg-emerald-500/25 transition-colors disabled:opacity-40 disabled:cursor-not-allowed'
+                  >
+                    Cobrar
+                  </button>
+                  <button
+                    type='button'
+                    disabled={closingId === r.id}
+                    onClick={() => handleClosePast(r.id, 'cancelled')}
+                    className='px-3 py-1.5 rounded-xl bg-orange-500/15 border border-orange-500/40 text-orange-400 text-[10px] font-black uppercase tracking-wide hover:bg-orange-500/25 transition-colors disabled:opacity-40 disabled:cursor-not-allowed'
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Pinned "to confirm" inbox — first thing the barber sees on refresh */}
       {!loading && pendingRows.length > 0 && (
@@ -1038,6 +1143,7 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
             barber={barber}
             onStatusChange={handleStatusChange}
             onMoved={fetchAgenda}
+            onWriteError={reportWriteError}
             vipNames={vipNames}
             sectionRef={(el) => {
               dayRefs.current[dateStr] = el;
@@ -1045,6 +1151,9 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
           />
         ))
       )}
+
+      {/* S3/#46 — aviso visible de las escrituras que fallaron */}
+      {toast && <Toast toast={toast} onDismiss={() => setToast(null)} />}
     </div>
   );
 }

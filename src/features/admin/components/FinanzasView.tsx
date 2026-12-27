@@ -5,6 +5,8 @@ import { supabase } from '@/shared/lib/supabase';
 import { endOfMonth, endOfWeek, format, startOfMonth, startOfWeek } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { useEffect, useMemo, useState } from 'react';
+import { CLOSING_MESSAGES, isPastUnclosed } from '../lib/appointments-closing';
+import { Toast, type ToastState } from './Toast';
 
 interface AppointmentRow {
   id: string;
@@ -37,6 +39,7 @@ function isSettled(row: AppointmentRow) {
 export function FinanzasView({ barber }: FinanzasViewProps) {
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<AppointmentRow[]>([]);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
   useEffect(() => {
     async function fetchFinanzas() {
@@ -54,11 +57,11 @@ export function FinanzasView({ barber }: FinanzasViewProps) {
         const from = format(monthFrom < weekFrom ? monthFrom : weekFrom, 'yyyy-MM-dd');
         const to = format(monthTo > weekTo ? monthTo : weekTo, 'yyyy-MM-dd');
 
+        const columns =
+          'id, status, final_price, deposit_paid, client_name, appointment_date, appointment_time';
         const { data } = await supabase
           .from('appointments')
-          .select(
-            'id, status, final_price, deposit_paid, client_name, appointment_date, appointment_time'
-          )
+          .select(columns)
           .eq('barber_id', barber.id)
           .gte('appointment_date', from)
           .lte('appointment_date', to)
@@ -101,13 +104,35 @@ export function FinanzasView({ barber }: FinanzasViewProps) {
   }, [rows, todayStr, weekStart, weekEnd, monthStart, monthEnd]);
 
   async function handlePayment(id: string, type: 'paid' | 'debt') {
+    setToast(null);
+    const status = type === 'paid' ? 'attended' : 'debt';
+    // Copia del estado previo: si el servidor rechaza la escritura, el chip
+    // vuelve a su lugar y la fila reaparece en «Sin cerrar».
     const prev = rows;
-    setRows(
-      rows.map((r) => (r.id === id ? { ...r, status: type === 'paid' ? 'attended' : 'debt' } : r))
-    );
+    setRows(rows.map((r) => (r.id === id ? { ...r, status } : r)));
     const { error } = await registerPayment(id, type);
-    if (error) setRows(prev);
+    if (error) {
+      setRows(prev);
+      // S3/#46 — antes el chip revertía solo y el barbero creía que cobró.
+      setToast({ message: CLOSING_MESSAGES.charge, onRetry: () => handlePayment(id, type) });
+    }
   }
+
+  // S1/#43 — turnos de días pasados que quedaron abiertos. El informe
+  // semanal los cuenta igual (pending/confirmed con fecha pasada); acá salen
+  // de los mismos datos ya cargados para mes/semana, así que cobrarlos o
+  // fiarlos usa exactamente la misma escritura que el resto de la pantalla.
+  const unclosedRows = useMemo(
+    () =>
+      rows
+        .filter((r) => isPastUnclosed(r, todayStr))
+        .sort(
+          (a, b) =>
+            a.appointment_date.localeCompare(b.appointment_date) ||
+            a.appointment_time.localeCompare(b.appointment_time)
+        ),
+    [rows, todayStr]
+  );
 
   const todayRows = useMemo(
     () =>
@@ -165,6 +190,54 @@ export function FinanzasView({ barber }: FinanzasViewProps) {
           </div>
         ))}
       </div>
+
+      {/* S1/#43 — turnos de días pasados que nunca se cerraron */}
+      {!loading && unclosedRows.length > 0 && (
+        <div className='mb-10 rounded-2xl border border-red-500/30 glass-card p-5'>
+          <p className='text-[10px] font-black uppercase tracking-[0.2em] text-red-400 mb-3'>
+            Sin cerrar ({unclosedRows.length})
+          </p>
+          <div className='flex flex-col gap-2'>
+            {unclosedRows.map((row) => (
+              <div
+                key={row.id}
+                className='flex items-center gap-3 py-2 px-3 rounded-xl bg-white/[0.03] border border-white/5'
+              >
+                <div className='min-w-0 flex-1'>
+                  <p className='font-bold text-sm text-white truncate'>{row.client_name || '—'}</p>
+                  <p className='text-[11px] text-white/40'>
+                    {format(new Date(`${row.appointment_date}T00:00:00`), 'd MMM', {
+                      locale: es,
+                    })}{' '}
+                    · {row.appointment_time?.slice(0, 5)} hs
+                  </p>
+                </div>
+                {row.final_price != null && (
+                  <span className='text-sm font-black text-white/40 flex-shrink-0'>
+                    {ARS.format(row.final_price)}
+                  </span>
+                )}
+                <div className='flex gap-2 flex-shrink-0'>
+                  <button
+                    type='button'
+                    onClick={() => handlePayment(row.id, 'paid')}
+                    className='text-[10px] font-bold px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25 transition-colors'
+                  >
+                    Cobrar
+                  </button>
+                  <button
+                    type='button'
+                    onClick={() => handlePayment(row.id, 'debt')}
+                    className='text-[10px] font-bold px-3 py-1.5 rounded-xl bg-orange-500/10 border border-orange-500/25 text-orange-400 hover:bg-orange-500/20 transition-colors'
+                  >
+                    Fiar
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Today's detail */}
       <div className='mb-2 flex items-center gap-3'>
@@ -234,6 +307,9 @@ export function FinanzasView({ barber }: FinanzasViewProps) {
           ))}
         </div>
       )}
+
+      {/* S3/#46 — aviso visible de las escrituras que fallaron */}
+      {toast && <Toast toast={toast} onDismiss={() => setToast(null)} />}
     </div>
   );
 }
