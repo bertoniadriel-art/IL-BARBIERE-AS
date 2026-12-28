@@ -1,21 +1,42 @@
 'use client';
 
 import { supabase } from '@/shared/lib/supabase';
-import { addHours, format, isAfter, isToday, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import { Html5Qrcode } from 'html5-qrcode';
 import { AlertCircle, Camera, Clock, ImageUp, QrCode, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { evaluarQr } from '../lib/qr-window';
 
 interface Props {
   barberId: string;
 }
 
-type ScanState = 'idle' | 'scanning' | 'processing' | 'success' | 'error';
+type ScanState = 'idle' | 'scanning' | 'processing' | 'success' | 'confirm_late' | 'error';
+type ErrorTone = 'error' | 'warning';
+
+/** Fila de `appointments` tal como la trae la consulta del escáner (`*, barbers(*)`). */
+interface QrAppointment {
+  id: string;
+  status: string;
+  client_name: string | null;
+  appointment_date: string;
+  appointment_time: string;
+}
+
+function mensajeQrInvalido(turno: QrAppointment | null | undefined): string {
+  const fecha =
+    typeof turno?.appointment_date === 'string' ? parseISO(turno.appointment_date) : null;
+  return fecha && isValid(fecha)
+    ? `ESTE QR ES PARA EL ${format(fecha, 'dd/MM/yyyy')}, NO PARA HOY`
+    : 'ESTE QR NO ES VÁLIDO';
+}
 
 export function ScannerModule({ barberId }: Props) {
   const [state, setState] = useState<ScanState>('idle');
-  const [appointment, setAppointment] = useState<any>(null);
+  const [appointment, setAppointment] = useState<QrAppointment | null>(null);
+  const [lateAppointment, setLateAppointment] = useState<QrAppointment | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTone, setErrorTone] = useState<ErrorTone>('error');
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -30,46 +51,16 @@ export function ScannerModule({ barberId }: Props) {
     }
   }, []);
 
-  const processQrResult = useCallback(
-    async (decodedText: string) => {
-      setState('processing');
+  const fail = useCallback((msg: string, tone: ErrorTone = 'error') => {
+    setErrorMsg(msg);
+    setErrorTone(tone);
+    setState('error');
+  }, []);
 
+  const closeAppointment = useCallback(
+    async (data: QrAppointment) => {
       if (!supabase) {
-        setErrorMsg('Supabase no configurado');
-        setState('error');
-        return;
-      }
-
-      const { data, error } = await supabase
-        .from('appointments')
-        .select('*, barbers(*)')
-        .eq('qr_hash', decodedText)
-        .eq('barber_id', barberId)
-        .single();
-
-      if (error || !data) {
-        setErrorMsg('TURNO NO ENCONTRADO O INVÁLIDO');
-        setState('error');
-        return;
-      }
-
-      const appointmentDate = parseISO(data.appointment_date);
-      if (!isToday(appointmentDate)) {
-        setErrorMsg(`ESTE QR ES PARA EL ${format(appointmentDate, 'dd/MM/yyyy')}, NO PARA HOY`);
-        setState('error');
-        return;
-      }
-
-      const expiryTime = addHours(parseISO(`${data.appointment_date}T${data.appointment_time}`), 2);
-      if (isAfter(new Date(), expiryTime)) {
-        setErrorMsg('ESTE QR YA VENCIÓ (VÁLIDO POR 2 HORAS)');
-        setState('error');
-        return;
-      }
-
-      if (data.status === 'attended') {
-        setErrorMsg('ESTE TURNO YA FUE REGISTRADO');
-        setState('error');
+        fail('Supabase no configurado');
         return;
       }
 
@@ -81,21 +72,64 @@ export function ScannerModule({ barberId }: Props) {
         .select('id');
 
       if (updateError) {
-        setErrorMsg('ERROR AL REGISTRAR EL TURNO');
-        setState('error');
+        fail('ERROR AL REGISTRAR EL TURNO');
         return;
       }
 
       if (!updated || updated.length === 0) {
-        setErrorMsg('ESTE TURNO YA FUE REGISTRADO');
-        setState('error');
+        fail('ESTE TURNO YA FUE REGISTRADO');
         return;
       }
 
       setAppointment(data);
+      setLateAppointment(null);
       setState('success');
     },
-    [barberId]
+    [fail]
+  );
+
+  const processQrResult = useCallback(
+    async (decodedText: string) => {
+      setState('processing');
+
+      if (!supabase) {
+        fail('Supabase no configurado');
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from('appointments')
+        .select('*, barbers(*)')
+        .eq('qr_hash', decodedText)
+        .eq('barber_id', barberId)
+        .single();
+
+      if (error || !data) {
+        fail('TURNO NO ENCONTRADO O INVÁLIDO');
+        return;
+      }
+
+      if (data.status === 'attended') {
+        fail('ESTE TURNO YA FUE REGISTRADO');
+        return;
+      }
+
+      const evaluacion = evaluarQr(data, new Date());
+
+      if (evaluacion === 'invalido') {
+        fail(mensajeQrInvalido(data), 'warning');
+        return;
+      }
+
+      if (evaluacion === 'fuera_de_termino') {
+        setLateAppointment(data);
+        setState('confirm_late');
+        return;
+      }
+
+      await closeAppointment(data);
+    },
+    [barberId, closeAppointment, fail]
   );
 
   const startScanner = useCallback(async () => {
@@ -143,7 +177,9 @@ export function ScannerModule({ barberId }: Props) {
   const reset = useCallback(async () => {
     await stopScanner();
     setAppointment(null);
+    setLateAppointment(null);
     setErrorMsg(null);
+    setErrorTone('error');
     setState('idle');
   }, [stopScanner]);
 
@@ -228,15 +264,46 @@ export function ScannerModule({ barberId }: Props) {
               </div>
             )}
 
+            {state === 'confirm_late' && lateAppointment && (
+              <div className='w-full h-full flex flex-col items-center justify-center p-8 animate-in zoom-in-95 duration-400'>
+                <Clock className='w-16 h-16 text-yellow-400 mb-4' />
+                <p className='text-xs uppercase tracking-widest text-yellow-400 font-black mb-1'>
+                  QR fuera de término
+                </p>
+                <p className='text-2xl font-black text-white mb-1'>{lateAppointment.client_name}</p>
+                <p className='text-white/40 text-sm mb-4'>
+                  {lateAppointment.appointment_date} ·{' '}
+                  {lateAppointment.appointment_time?.slice(0, 5)} hs
+                </p>
+                <p className='text-sm font-bold text-center text-yellow-400 mb-6'>
+                  ESTE QR ESTÁ FUERA DE TÉRMINO (VÁLIDO POR 2 HORAS). ¿CERRAR EL TURNO IGUAL?
+                </p>
+                <div className='w-full flex flex-col gap-3'>
+                  <button
+                    onClick={() => closeAppointment(lateAppointment)}
+                    className='w-full py-3 bg-neon-cyan text-black font-black rounded-xl text-sm uppercase tracking-wide'
+                  >
+                    Cerrar turno igual
+                  </button>
+                  <button
+                    onClick={reset}
+                    className='w-full py-3 rounded-xl bg-white/10 border border-white/10 text-white font-bold text-sm hover:bg-white/15 transition-colors'
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+
             {state === 'error' && (
               <div className='w-full h-full flex flex-col items-center justify-center p-8 animate-in zoom-in-95 duration-400'>
-                {errorMsg?.includes('DÍA') || errorMsg?.includes('VENCIÓ') ? (
+                {errorTone === 'warning' ? (
                   <Clock className='w-16 h-16 text-yellow-400 mb-4' />
                 ) : (
                   <AlertCircle className='w-16 h-16 text-red-500 mb-4' />
                 )}
                 <p
-                  className={`text-sm font-bold text-center mb-6 ${errorMsg?.includes('DÍA') || errorMsg?.includes('VENCIÓ') ? 'text-yellow-400' : 'text-red-400'}`}
+                  className={`text-sm font-bold text-center mb-6 ${errorTone === 'warning' ? 'text-yellow-400' : 'text-red-400'}`}
                 >
                   {errorMsg}
                 </p>

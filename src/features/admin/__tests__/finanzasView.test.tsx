@@ -32,6 +32,9 @@ function createChainableQuery(data: any[] = []) {
   chain.eq = vi.fn().mockReturnValue(chain);
   chain.gte = vi.fn().mockReturnValue(chain);
   chain.lte = vi.fn().mockReturnValue(chain);
+  chain.lt = vi.fn().mockReturnValue(chain);
+  chain.in = vi.fn().mockReturnValue(chain);
+  chain.order = vi.fn().mockReturnValue(chain);
   chain.not = vi.fn().mockReturnValue(chain);
   chain.then = (onFulfilled: any, onRejected: any) => resolve().then(onFulfilled, onRejected);
   return chain;
