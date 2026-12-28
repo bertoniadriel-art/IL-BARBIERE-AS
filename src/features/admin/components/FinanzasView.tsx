@@ -5,7 +5,7 @@ import { supabase } from '@/shared/lib/supabase';
 import { endOfMonth, endOfWeek, format, startOfMonth, startOfWeek } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { useEffect, useMemo, useState } from 'react';
-import { CLOSING_MESSAGES, isPastUnclosed } from '../lib/appointments-closing';
+import { CLOSING_MESSAGES, UNCLOSED_STATUSES, isPastUnclosed } from '../lib/appointments-closing';
 import { Toast, type ToastState } from './Toast';
 
 interface AppointmentRow {
@@ -67,7 +67,25 @@ export function FinanzasView({ barber }: FinanzasViewProps) {
           .lte('appointment_date', to)
           .not('status', 'eq', 'cancelled');
 
-        setRows((data as AppointmentRow[]) ?? []);
+        const windowRows = (data as AppointmentRow[]) ?? [];
+
+        // S1/#43 — un turno abierto anterior a la ventana mes ∪ semana no
+        // entraba nunca en «Sin cerrar». Se pide aparte, igual que la agenda, y
+        // se une por id: un turno puede estar en las dos consultas cuando la
+        // semana arranca en el mes anterior.
+        const todayStr = format(today, 'yyyy-MM-dd');
+        const { data: unclosed } = await supabase
+          .from('appointments')
+          .select(columns)
+          .eq('barber_id', barber.id)
+          .lt('appointment_date', todayStr)
+          .in('status', [...UNCLOSED_STATUSES]);
+
+        const merged = new Map(windowRows.map((row) => [row.id, row]));
+        for (const row of (unclosed as AppointmentRow[]) ?? []) {
+          if (!merged.has(row.id)) merged.set(row.id, row);
+        }
+        setRows([...merged.values()]);
       } finally {
         setLoading(false);
       }

@@ -16,20 +16,23 @@ const YESTERDAY = format(addDays(new Date(), -1), 'yyyy-MM-dd');
 
 const db = vi.hoisted(() => {
   const queries: Array<{ table: string; ops: Array<[string, string, unknown]> }> = [];
-  const state = { rows: [] as unknown[] };
+  const state = { rows: [] as unknown[], unclosedRows: [] as unknown[] };
 
   function chain() {
     const ops: Array<[string, string, unknown]> = [];
     queries.push({ table: 'appointments', ops });
     const builder: Record<string, unknown> = {};
-    for (const op of ['eq', 'gte', 'lte', 'not']) {
+    for (const op of ['eq', 'gte', 'lte', 'lt', 'in', 'not', 'order']) {
       builder[op] = (col: string, val: unknown) => {
         ops.push([op, col, val]);
         return builder;
       };
     }
-    builder.then = (onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) =>
-      Promise.resolve({ data: state.rows, error: null }).then(onFulfilled, onRejected);
+    builder.then = (onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) => {
+      const isUnclosed = ops.some(([op, col]) => op === 'lt' && col === 'appointment_date');
+      const data = isUnclosed ? state.unclosedRows : state.rows;
+      return Promise.resolve({ data, error: null }).then(onFulfilled, onRejected);
+    };
     return builder;
   }
 
@@ -61,10 +64,40 @@ describe('FinanzasView — S1/#43 turnos pasados sin cerrar', () => {
   beforeEach(() => {
     db.queries.length = 0;
     db.state.rows = [];
+    db.state.unclosedRows = [];
     service.registerPayment.mockReset().mockResolvedValue({ error: null });
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it('pide aparte los turnos abiertos anteriores a la ventana mes ∪ semana', async () => {
+    // -75 días queda siempre antes del inicio de mes, o sea fuera de la ventana
+    // que usa fetchFinanzas() para las métricas.
+    const oldDay = format(addDays(new Date(), -75), 'yyyy-MM-dd');
+    db.state.unclosedRows = [
+      appointment({ id: 'old-1', client_name: 'Deuda Vieja', appointment_date: oldDay }),
+    ];
+    render(<FinanzasView barber={{ id: 'b1' }} />);
+
+    expect(await screen.findByText('Sin cerrar (1)')).toBeInTheDocument();
+    expect(screen.getByText('Deuda Vieja')).toBeInTheDocument();
+
+    const backlog = db.queries.find((q) =>
+      q.ops.some(([op, col]) => op === 'lt' && col === 'appointment_date')
+    );
+    expect(backlog?.ops).toContainEqual(['lt', 'appointment_date', TODAY]);
+    expect(backlog?.ops).toContainEqual(['in', 'status', ['pending', 'confirmed']]);
+    // Las métricas siguen saliendo solo de la ventana mes ∪ semana.
+    expect(backlog?.ops.some(([op, col]) => op === 'gte' && col === 'appointment_date')).toBe(
+      false
+    );
+    expect(screen.getAllByText('0 turnos cobrados')).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cobrar' }));
+
+    await waitFor(() => expect(service.registerPayment).toHaveBeenCalledWith('old-1', 'paid'));
+    await waitFor(() => expect(screen.queryByText(/Sin cerrar/)).not.toBeInTheDocument());
+  });
 
   it('lista un confirmed de ayer en «Sin cerrar» y lo cobra por el camino existente', async () => {
     db.state.rows = [

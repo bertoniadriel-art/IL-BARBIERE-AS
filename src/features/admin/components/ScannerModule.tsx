@@ -14,7 +14,16 @@ interface Props {
 type ScanState = 'idle' | 'scanning' | 'processing' | 'success' | 'confirm_late' | 'error';
 type ErrorTone = 'error' | 'warning';
 
-function mensajeQrInvalido(turno: any): string {
+/** Fila de `appointments` tal como la trae la consulta del escáner (`*, barbers(*)`). */
+interface QrAppointment {
+  id: string;
+  status: string;
+  client_name: string | null;
+  appointment_date: string;
+  appointment_time: string;
+}
+
+function mensajeQrInvalido(turno: QrAppointment | null | undefined): string {
   const fecha =
     typeof turno?.appointment_date === 'string' ? parseISO(turno.appointment_date) : null;
   return fecha && isValid(fecha)
@@ -24,8 +33,8 @@ function mensajeQrInvalido(turno: any): string {
 
 export function ScannerModule({ barberId }: Props) {
   const [state, setState] = useState<ScanState>('idle');
-  const [appointment, setAppointment] = useState<any>(null);
-  const [lateAppointment, setLateAppointment] = useState<any>(null);
+  const [appointment, setAppointment] = useState<QrAppointment | null>(null);
+  const [lateAppointment, setLateAppointment] = useState<QrAppointment | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorTone, setErrorTone] = useState<ErrorTone>('error');
   const scannerRef = useRef<Html5Qrcode | null>(null);
@@ -49,7 +58,7 @@ export function ScannerModule({ barberId }: Props) {
   }, []);
 
   const closeAppointment = useCallback(
-    async (data: any) => {
+    async (data: QrAppointment) => {
       if (!supabase) {
         fail('Supabase no configurado');
         return;

@@ -22,6 +22,7 @@ const db = vi.hoisted(() => {
     vip: [] as unknown[],
     agenda: [] as unknown[],
     unclosed: [] as unknown[],
+    unclosedError: null as unknown,
   };
 
   function chain(table: string) {
@@ -37,7 +38,8 @@ const db = vi.hoisted(() => {
     builder.then = (onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) => {
       const isUnclosed = ops.some(([op, col]) => op === 'lt' && col === 'appointment_date');
       const data = table === 'vip_clients' ? state.vip : isUnclosed ? state.unclosed : state.agenda;
-      return Promise.resolve({ data, error: null }).then(onFulfilled, onRejected);
+      const error = isUnclosed ? state.unclosedError : null;
+      return Promise.resolve({ data, error }).then(onFulfilled, onRejected);
     };
     return builder;
   }
@@ -45,7 +47,16 @@ const db = vi.hoisted(() => {
   return { queries, state, from: (table: string) => ({ select: () => chain(table) }) };
 });
 
+const shopClock = vi.hoisted(() => ({ today: null as Date | null }));
+
 vi.mock('@/shared/lib/supabase', () => ({ supabase: { from: db.from } }));
+
+// El día del local se fija solo en el test que lo necesita; el resto delega en
+// el `shopToday()` real para no alterar el comportamiento de la agenda.
+vi.mock('@/features/admin/services/agendaDays', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/admin/services/agendaDays')>();
+  return { ...actual, shopToday: () => shopClock.today ?? actual.shopToday() };
+});
 
 const service = vi.hoisted(() => ({
   updateAppointmentStatus: vi.fn(),
@@ -89,12 +100,21 @@ function renders() {
   return render(<AgendaView barber={{ id: 'b1', name: 'Santi' }} />);
 }
 
+/** Consulta de «Sin cerrar»: es la única que filtra la fecha con `lt`. */
+function findUnclosedQuery() {
+  return db.queries.find((q) =>
+    q.ops.some(([op, col]) => op === 'lt' && col === 'appointment_date')
+  );
+}
+
 describe('AgendaView — S1/#43 turnos pasados sin cerrar', () => {
   beforeEach(() => {
     db.queries.length = 0;
     db.state.vip = [];
     db.state.agenda = [];
     db.state.unclosed = [];
+    db.state.unclosedError = null;
+    shopClock.today = null;
     service.updateAppointmentStatus.mockReset().mockResolvedValue({ error: null });
     service.confirmAppointment.mockReset();
   });
@@ -143,6 +163,37 @@ describe('AgendaView — S1/#43 turnos pasados sin cerrar', () => {
     expect(unclosedQuery?.ops).toContainEqual(['in', 'status', ['pending', 'confirmed']]);
     expect(unclosedQuery?.ops).not.toContainEqual(['gte', 'appointment_date', TODAY]);
   });
+
+  it('usa el día del local (shopToday) como corte, no la fecha del navegador', async () => {
+    // Un día del local muy lejos del día del navegador: en cualquier zona
+    // horaria `shopToday()` y `new Date()` formatean fechas distintas.
+    const shopDay = addDays(new Date(), -400);
+    const shopDate = format(shopDay, 'yyyy-MM-dd');
+    shopClock.today = shopDay;
+    db.state.unclosed = [
+      appointment({
+        id: 'past-shop',
+        client_name: 'Cliente del Local',
+        appointment_date: format(addDays(shopDay, -1), 'yyyy-MM-dd'),
+      }),
+    ];
+
+    renders();
+
+    expect(await screen.findByText('Sin cerrar (1)')).toBeInTheDocument();
+    expect(screen.getByText('Cliente del Local')).toBeInTheDocument();
+    // El mismo día que usa agendaQueryRange(view) para abrir la agenda.
+    expect(findUnclosedQuery()?.ops).toContainEqual(['lt', 'appointment_date', shopDate]);
+  });
+
+  it('si falla la consulta de «Sin cerrar», avisa el error en vez de ocultarlo', async () => {
+    db.state.agenda = [appointment({ id: 'today-err', client_name: 'Cliente de Hoy' })];
+    db.state.unclosedError = { message: 'sin red' };
+
+    renders();
+
+    expect(await screen.findByText(/No se pudo verificar la agenda/)).toBeInTheDocument();
+  });
 });
 
 describe('AgendaView — S3/#46 errores visibles', () => {
@@ -150,6 +201,8 @@ describe('AgendaView — S3/#46 errores visibles', () => {
     db.queries.length = 0;
     db.state.vip = [];
     db.state.unclosed = [];
+    db.state.unclosedError = null;
+    shopClock.today = null;
     service.updateAppointmentStatus.mockReset().mockResolvedValue({ error: null });
     service.confirmAppointment.mockReset();
   });

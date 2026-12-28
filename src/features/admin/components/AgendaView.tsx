@@ -863,7 +863,9 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
       // December reads the whole month; the 14-day view keeps its rolling
       // window. Both dates come from the shop calendar (Argentina time).
       const { from, through } = agendaQueryRange(view);
-      const today = format(new Date(), 'yyyy-MM-dd');
+      // El corte de «Sin cerrar» tiene que ser el mismo día del local que abre la
+      // agenda (agendaQueryRange usa shopToday), no la fecha del navegador.
+      const today = format(shopToday(), 'yyyy-MM-dd');
       const columns =
         'id, status, deposit_paid, final_price, client_name, client_phone, appointment_date, appointment_time, qr_hash, barber_id, is_fixed_weekly, services(name, duration_min)';
 
@@ -887,7 +889,7 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
       // S1/#43 — la consulta de arriba arranca en hoy, así que un turno
       // confirmed/pending de ayer nunca entraba al panel. Se pide aparte con
       // el filtro exacto del informe semanal: estado abierto y fecha pasada.
-      const { data: unclosed } = await supabase
+      const { data: unclosed, error: unclosedError } = await supabase
         .from('appointments')
         .select(columns)
         .eq('barber_id', barber.id)
@@ -895,6 +897,14 @@ export function AgendaView({ barber, refetchKey, recentNotifications = [] }: Age
         .in('status', [...UNCLOSED_STATUSES])
         .order('appointment_date', { ascending: true })
         .order('appointment_time', { ascending: true });
+
+      if (id !== requestId.current) return;
+      // S1/#43 — un error acá se descartaba: la agenda terminaba «bien» con
+      // todos los turnos sin cerrar ocultos. Se avisa como fallo de carga.
+      if (unclosedError) {
+        setAgendaError(true);
+        return;
+      }
 
       setUnclosedRows(
         ((unclosed as AppointmentRow[]) ?? []).filter((r) => isPastUnclosed(r, today))
